@@ -10,8 +10,8 @@ const CASES: { input: RGB; expected: RGB }[] = [
   { input: [90, 140, 220], expected: [76, 133, 208] },
   { input: [98, 162, 132], expected: [249, 56, 207] },
   { input: [220, 225, 235], expected: [226, 223, 247] },
-  { input: [160, 100, 80], expected: [174, 115, 93] },
-  { input: [160, 110, 60], expected: [171, 135, 80] },
+  { input: [160, 100, 80], expected: [176, 120, 97] },
+  { input: [160, 110, 60], expected: [176, 129, 76] },
   { input: [130, 140, 50], expected: [239, 115, 146] },
   { input: [60, 140, 70], expected: [239, 28, 180] },
   { input: [140, 160, 50], expected: [252, 123, 168] },
@@ -20,10 +20,12 @@ const CASES: { input: RGB; expected: RGB }[] = [
   { input: [210, 215, 230], expected: [177, 209, 239] },
   { input: [255, 255, 255], expected: [255, 255, 255] },
   { input: [12, 34, 56], expected: [22, 8, 36] },
-  { input: [190, 180, 150], expected: [219, 183, 174] },
+  { input: [190, 180, 150], expected: [219, 185, 176] },
   { input: [220, 225, 230], expected: [236, 239, 242] },
   { input: [20, 80, 160], expected: [44, 74, 153] },
-  { input: [70, 100, 45], expected: [195, 45, 118] }
+  { input: [70, 100, 45], expected: [195, 45, 118] },
+  { input: [207, 191, 191], expected: [217, 204, 204] },
+  { input: [225, 183, 205], expected: [232, 197, 215] }
 ];
 
 describe('browser film transform', () => {
@@ -59,6 +61,17 @@ describe('browser film transform', () => {
     expect(data[p]!).toBeGreaterThan(data[p + 1]!);
     expect(data[p]!).toBeGreaterThan(data[p + 2]!);
     expect(data[p + 3]).toBe(173);
+  });
+
+  it('keeps pale red and magenta-lit skin natural', () => {
+    const pale = new Uint8ClampedArray([207, 191, 191, 255]);
+    developImage(pale, 1, 1);
+    expect(pale[0]!).toBeGreaterThan(pale[1]!);
+    expect(pale[0]!).toBeGreaterThanOrEqual(pale[2]!);
+    const magenta = new Uint8ClampedArray([225, 183, 205, 255]);
+    developImage(magenta, 1, 1);
+    expect(magenta[0]!).toBeGreaterThan(magenta[1]!);
+    expect(magenta[2]!).toBeGreaterThan(magenta[1]!);
   });
 
   it('keeps deep olive skin warm and saturated red fabric on the film path', () => {

@@ -84,9 +84,10 @@ simulates those layers rather than merely rotating green hues:
 - Clear sky keeps a deep blue response; bright neutral fabric and teeth stay
   neutral instead of inheriting the cloud-shadow tint.
 - A spatial skin model distinguishes faces from red clothing. Nearby skin
-  supplies context for magenta lips and olive or shaded skin, while a gentler
-  portrait tone curve keeps fair highlights and deep skin luminous. Facial
-  texture, eyes and hair are not smoothed.
+  supplies context for magenta lips and olive or shaded skin; pale red and
+  magenta-lit faces are detected directly. A gentler portrait tone curve opens
+  deep-skin shadows while protecting fair highlights. Facial texture, eyes and
+  hair are not smoothed.
 - A shadow-lift curve recovers forest interiors, fog and backlit scenes,
   followed by gentle slide-film contrast. True black stays black.
 

@@ -15,7 +15,7 @@ const NIR_FROM_GREEN = 0.55;
 const CONTRAST = 0.32;
 const SHADOW_LIFT = 0.5;
 const SKIN_CONTRAST = 0.12;
-const SKIN_SHADOW_LIFT = 0.4;
+const SKIN_SHADOW_LIFT = 0.5;
 const SKIN_WARM = 0.025;
 const ENCODE_STEPS = 4096;
 
@@ -90,10 +90,14 @@ function colorInfo(r: number, g: number, b: number): ColorInfo {
 }
 
 function skinSeed(c: ColorInfo): number {
-  return smooth(5, 14, c.hue) * (1 - smooth(48, 60, c.hue))
-    * smooth(0.025, 0.075, c.sat) * (1 - smooth(0.78, 0.96, c.sat))
-    * smooth(0.008, 0.035, c.luma) * smooth(-0.045, 0.005, c.r - c.g)
-    * smooth(-0.32, -0.12, c.b - c.g);
+  const hue = c.hue > 300 ? c.hue - 360 : c.hue;
+  const warm = smooth(-12, 2, hue) * (1 - smooth(48, 60, hue))
+    * smooth(0.025, 0.075, c.sat) * (1 - smooth(0.68, 0.82, c.sat))
+    * smooth(0.008, 0.035, c.luma) * smooth(-0.045, 0.005, c.r - c.g);
+  const cool = smooth(265, 285, c.hue) * (1 - smooth(345, 358, c.hue))
+    * smooth(0.025, 0.075, c.sat) * (1 - smooth(0.35, 0.55, c.sat))
+    * smooth(0.04, 0.12, c.luma) * smooth(-0.015, 0.02, c.r - c.b);
+  return Math.max(warm, cool);
 }
 
 function boxBlur(values: Float32Array, width: number, height: number, radius: number): Float32Array {
@@ -130,8 +134,8 @@ function spatialSkin(pixels: Uint8ClampedArray, width: number, height: number): 
     const hue = c.hue > 300 ? c.hue - 360 : c.hue;
     const broad = smooth(-20, -8, hue) * (1 - smooth(52, 66, hue))
       * smooth(0.018, 0.05, c.sat) * (1 - smooth(0.94, 0.995, c.sat))
-      * smooth(0.008, 0.035, c.luma) * smooth(-0.06, 0.005, c.r - c.g)
-      * smooth(-0.36, -0.14, c.b - c.g);
+      * smooth(0.008, 0.035, c.luma) * smooth(-0.12, -0.025, c.r - c.g)
+      * smooth(-0.10, 0.02, c.b - c.g);
     const lip = smooth(-32, -12, hue) * (1 - smooth(2, 14, hue))
       * smooth(0.16, 0.38, c.sat) * (1 - smooth(0.65, 0.85, c.sat));
     seeds[i] = Math.max(seeds[i]!, broad * smooth(0.055, 0.32, support[i]!), lip * smooth(0.001, 0.04, lipSupport[i]!));

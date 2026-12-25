@@ -22,7 +22,7 @@ const NIR_FROM_GREEN: f32 = 0.55
 const CONTRAST: f32 = 0.32
 const SHADOW_LIFT: f32 = 0.50
 const SKIN_CONTRAST: f32 = 0.12
-const SKIN_SHADOW_LIFT: f32 = 0.40
+const SKIN_SHADOW_LIFT: f32 = 0.50
 const SKIN_WARM: f32 = 0.025
 const ENCODE_STEPS: u64 = 4096
 
@@ -111,10 +111,16 @@ fn color_info(r: u8, g: u8, b: u8) -> ColorInfo {
 /// High-confidence skin only. Red fabric and orange wood do not supply the
 /// neighborhood evidence used to recover lips and difficult skin shadows.
 fn skin_seed(c: ColorInfo) -> f32 {
-    smooth(5.0, 14.0, c.hue) * (1.0 - smooth(48.0, 60.0, c.hue))
-        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.78, 0.96, c.sat))
+    let hue = if c.hue > 300.0 { c.hue - 360.0 } else { c.hue }
+    let warm = smooth(-12.0, 2.0, hue) * (1.0 - smooth(48.0, 60.0, hue))
+        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.68, 0.82, c.sat))
         * smooth(0.008, 0.035, c.luma) * smooth(-0.045, 0.005, c.r - c.g)
-        * smooth(-0.32, -0.12, c.b - c.g)
+    // Pale skin under magenta studio light has R >= B > G. This is distinct
+    // from both blue sky and vegetation, so it needs no neighboring warm skin.
+    let cool = smooth(265.0, 285.0, c.hue) * (1.0 - smooth(345.0, 358.0, c.hue))
+        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.35, 0.55, c.sat))
+        * smooth(0.04, 0.12, c.luma) * smooth(-0.015, 0.02, c.r - c.b)
+    std.num.max(warm, cool)
 }
 
 /// Normalized separable box blur, O(n) and independent of the radius.
@@ -163,8 +169,8 @@ fn spatial_skin(pixels: [u8], width: u64, height: u64) -> Vec<f32> {
         let hue = if c.hue > 300.0 { c.hue - 360.0 } else { c.hue }
         let broad = smooth(-20.0, -8.0, hue) * (1.0 - smooth(52.0, 66.0, hue))
             * smooth(0.018, 0.05, c.sat) * (1.0 - smooth(0.94, 0.995, c.sat))
-            * smooth(0.008, 0.035, c.luma) * smooth(-0.06, 0.005, c.r - c.g)
-            * smooth(-0.36, -0.14, c.b - c.g)
+            * smooth(0.008, 0.035, c.luma) * smooth(-0.12, -0.025, c.r - c.g)
+            * smooth(-0.10, 0.02, c.b - c.g)
         let lip = smooth(-32.0, -12.0, hue) * (1.0 - smooth(2.0, 14.0, hue))
             * smooth(0.16, 0.38, c.sat) * (1.0 - smooth(0.65, 0.85, c.sat))
         let contextual = broad * smooth(0.055, 0.32, support[i])

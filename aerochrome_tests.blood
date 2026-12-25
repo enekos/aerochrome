@@ -110,6 +110,13 @@ test "deep olive skin becomes warm instead of green" {
     assert r > g && g > b && r > 90
 }
 
+test "pale red and magenta-lit skin stay natural" {
+    let (pr, pg, pb) = one(207, 191, 191)
+    assert pr > pg && pr >= pb
+    let (mr, mg, mb) = one(225, 183, 205)
+    assert mr > mg && mb > mg
+}
+
 test "bright neutral fabric does not become lavender" {
     let (r, g, b) = one(220, 225, 230)
     assert r >= g - 4 && b >= g && b - g < 8
