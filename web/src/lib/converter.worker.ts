@@ -1,16 +1,21 @@
 import { developImage } from './film';
-import { outputType } from './formats';
+import type { ConversionResult } from './converter';
+import { isHeic, outputType } from './formats';
 
-interface ConversionResult {
-  blob: Blob;
-  width: number;
-  height: number;
+async function decode(file: File): Promise<ImageBitmap> {
+  try {
+    return await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    throw new Error(isHeic(file.name)
+      ? 'This browser can’t open HEIC photos. Open this page in Safari, or export the photo as JPEG first.'
+      : 'This file can’t be read as a photo. It may be damaged or only partly downloaded.');
+  }
 }
 
 self.onmessage = async (event: MessageEvent<File>) => {
   const file = event.data;
   try {
-    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const bitmap = await decode(file);
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Canvas is unavailable in this browser.');
@@ -27,7 +32,7 @@ self.onmessage = async (event: MessageEvent<File>) => {
     const result: ConversionResult = { blob, width: canvas.width, height: canvas.height };
     self.postMessage({ ok: true, result });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'This image could not be decoded.';
+    const message = error instanceof Error ? error.message : 'This photo could not be converted.';
     self.postMessage({ ok: false, message });
   }
 };
