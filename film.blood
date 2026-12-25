@@ -1,0 +1,74 @@
+namespace aerochrome.film
+
+/// Hues, in degrees, that count as foliage: the effect fades in over
+/// FADE_IN and out over FADE_OUT, so skin (below) and sky (above) keep their color.
+const FADE_IN_FROM: f32 = 48.0
+const FADE_IN_TO: f32 = 72.0
+const FADE_OUT_FROM: f32 = 155.0
+const FADE_OUT_TO: f32 = 185.0
+
+/// Grays are left alone; the effect is full from this saturation up.
+const GRAY_BELOW: f32 = 0.06
+const COLOR_FROM: f32 = 0.28
+
+/// Infrared film renders leaves brighter than the eye sees them.
+const LEAF_GAMMA: f32 = 0.82
+
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn to_byte(x: f32) -> u8 { (x.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// Brightness of a leaf, for each 8-bit brightness in the photo.
+pub fn leaf_curve() -> Vec<f32> {
+    let curve: Vec<f32> = Vec.with_capacity(256)
+    for i in 0..256u64 { curve.push((i.to_f32() / 255.0).pow(LEAF_GAMMA)) }
+    curve
+}
+
+/// The Aerochrome color of one pixel. `curve` comes from `leaf_curve`.
+pub fn develop(r: u8, g: u8, b: u8, curve: [f32]) -> (u8, u8, u8) {
+    let hi = std.num.max(r, std.num.max(g, b))
+    let lo = std.num.min(r, std.num.min(g, b))
+    if hi == lo || hi == b && b > g { return (r, g, b) }
+    let rf = r.to_f32()
+    let gf = g.to_f32()
+    let bf = b.to_f32()
+    let span = hi.to_f32() - lo.to_f32()
+    let hue: f32 = if hi == g { 120.0 + 60.0 * (bf - rf) / span }
+        else if hi == r { 60.0 * (gf - bf) / span }
+        else { 240.0 + 60.0 * (rf - gf) / span }
+    let sat = span / hi.to_f32()
+    let weight = smooth(FADE_IN_FROM, FADE_IN_TO, hue)
+        * (1.0 - smooth(FADE_OUT_FROM, FADE_OUT_TO, hue))
+        * smooth(GRAY_BELOW, COLOR_FROM, sat)
+    if weight <= 0.0 { return (r, g, b) }
+
+    // Yellow-green goes to red (352 degrees), blue-green to pink (325).
+    let new_hue = 352.0 - 27.0 * ((hue - 60.0) / 110.0).clamp(0.0, 1.0)
+    let new_sat = (sat * 1.25 + 0.08).min(1.0)
+    let value = curve[hi.to_u64()]
+    let green = value * (1.0 - new_sat)
+    let blue = value * (1.0 - new_sat * (new_hue / 60.0 - 5.0))
+    let keep = (1.0 - weight) / 255.0
+    (
+        to_byte(rf * keep + value * weight),
+        to_byte(gf * keep + green * weight),
+        to_byte(bf * keep + blue * weight),
+    )
+}
+
+/// Develops packed RGBA pixels in place. Alpha is kept.
+pub fn develop_rgba(mut pixels: [u8]) {
+    let curve = leaf_curve()
+    let at: u64 = 0
+    while at + 4 <= pixels.len() {
+        let (r, g, b) = develop(pixels[at], pixels[at + 1], pixels[at + 2], curve.view_of())
+        pixels[at] = r
+        pixels[at + 1] = g
+        pixels[at + 2] = b
+        at += 4
+    }
+}

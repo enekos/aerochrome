@@ -1,0 +1,123 @@
+namespace aerochrome
+
+const USAGE: str = """
+Usage: aerochrome [-o DIR] [-q QUALITY] [-f] PHOTO...
+
+Turns green foliage crimson, like Kodak Aerochrome infrared film.
+Writes PHOTO-aero.jpg next to each photo (or PHOTO-aero.png if it isn't a JPEG).
+
+  -o DIR      write the new photos to DIR
+  -q QUALITY  JPEG quality, 1 to 100 (default 95)
+  -f          replace files that already exist
+  -h          show this help
+"""
+
+/// Enough for a 61-megapixel camera.
+const MAX_PIXELS: u64 = 67_108_864
+
+pub struct Options {
+    photos: Vec<str> = [],
+    dir: Option<str> = .None,
+    quality: u32 = 95,
+    force: bool = false,
+    help: bool = false,
+}
+
+@derive(Eq, Show)
+pub enum BadArgs { MissingValue { flag: str }, BadQuality, UnknownFlag { flag: str }, NoPhotos }
+
+pub fn parse_args(args: [str]) -> Options fails { BadArgs } {
+    let o = Options {}
+    let i: u64 = 0
+    let flags = true
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !flags || !arg.starts_with("-") { o.photos.push(move arg); continue }
+        if arg == "--" { flags = false; continue }
+        if arg == "-f" { o.force = true; continue }
+        if arg == "-h" || arg == "--help" { o.help = true; return o }
+        if arg != "-o" && arg != "-q" { fail .UnknownFlag { flag: move arg } }
+        if i >= args.len() { fail .MissingValue { flag: move arg } }
+        let value = args[i].clone()
+        i += 1
+        if arg == "-o" { o.dir = .Some(move value); continue }
+        let q = std.num.parse_u64(value) ?? 0
+        if q < 1 || q > 100 { fail .BadQuality }
+        o.quality = q.to_u32()
+    }
+    if o.photos.is_empty() { fail .NoPhotos }
+    o
+}
+
+/// `trip/DSC_1.JPG` becomes `trip/DSC_1-aero.jpg`, or `DIR/DSC_1-aero.jpg`.
+pub fn output_path(photo: str, dir: Option<str>, ext: str) -> str {
+    let slash = photo.len()
+    while slash > 0 && photo.byte(slash - 1) != '/' { slash -= 1 }
+    let dot = photo.len()
+    let i = photo.len()
+    while i > slash + 1 {
+        i -= 1
+        if photo.byte(i) == '.' { dot = i; break }
+    }
+    let name = "${photo[slash..dot]}-aero.$ext"
+    match dir {
+        .Some(d) => std.path.join(d, name),
+        .None => "${photo[0..slash]}$name",
+    }
+}
+
+/// Develops an encoded photo. A JPEG stays a JPEG with its metadata; the rest become PNG.
+pub fn develop_file(bytes: [u8], quality: u32) -> (Vec<u8>, str) fails { image.Error } {
+    let caps = image.Caps { max_pixels: MAX_PIXELS }
+    let format = image.inspect(bytes, caps)?.format
+    let photo = image.decode(bytes, caps)?
+    film.develop_rgba(mut photo.pixels.view_of_mut())
+    if format != .Jpeg { return (image.png_encode(photo)?, "png") }
+    let encoded = image.jpeg_encode(photo, quality)?
+    (jpeg_meta.copy_metadata(bytes, encoded.view_of()), "jpg")
+}
+
+/// Develops one photo and returns the path it wrote, or what went wrong.
+pub fn run_one(photo: str, o: Options) -> Result<str, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(photo) catch { _ => return .Err("can't read the file") }
+    let (data, ext) = develop_file(bytes.view_of(), o.quality) catch {
+        image.Error.PixelLimit { .. } => return .Err("the photo is too large"),
+        image.Error.Malformed => return .Err("not a photo, or damaged"),
+        image.Error.Unsupported => return .Err("this kind of image isn't supported"),
+    }
+    let out = output_path(photo, o.dir, ext)
+    if !o.force && (std.sys.Fs.exists(out) ?? true) { return .Err("$out already exists (use -f to replace it)") }
+    std.sys.Fs.write(out, data) catch { _ => return .Err("can't write $out") }
+    .Ok(move out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let o = parse_args(std.os.args().view_of()) catch { e => {
+            let why = match e {
+                .MissingValue { flag } => "$flag needs a value",
+                .BadQuality => "-q takes a number from 1 to 100",
+                .UnknownFlag { flag } => "unknown option $flag",
+                .NoPhotos => "no photos given",
+            }
+            std.sys.Stdio.eprintln("aerochrome: $why\n\n$USAGE")
+            return 2
+        } }
+        if o.help { std.sys.Stdio.eprintln(USAGE); return 0 }
+        if o.dir is .Some(d) {
+            std.sys.Fs.make_dir_all(d) catch { _ => {
+                std.sys.Stdio.eprintln("aerochrome: can't create $d")
+                return 1
+            } }
+        }
+        let status: u8 = 0
+        for photo in o.photos {
+            match run_one(photo, o) {
+                .Ok(out) => std.sys.Stdio.eprintln("$photo -> $out"),
+                .Err(why) => { std.sys.Stdio.eprintln("$photo: $why"); status = 1 }
+            }
+        }
+        status
+    }
+}

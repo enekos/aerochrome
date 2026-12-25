@@ -1,0 +1,45 @@
+namespace aerochrome.jpeg_meta
+
+/// Where a JPEG header segment sits: the whole segment is bytes `at..end`.
+@derive(Copy)
+priv struct Segment { marker: u8, at: u64, end: u64 }
+
+/// The segment at `at`, or `None` at the image data or a damaged header.
+fn segment_at(bytes: [u8], at: u64) -> Option<Segment> {
+    if at + 4 > bytes.len() || bytes[at] != 0xff { return .None }
+    let marker = bytes[at + 1]
+    if marker == 0xda || marker == 0xd9 { return .None }
+    let size = bytes[at + 2].to_u64() * 256 + bytes[at + 3].to_u64()
+    let end = at + 2 + size
+    if size < 2 || end > bytes.len() { return .None }
+    .Some(Segment { marker, at, end })
+}
+
+fn starts_with(bytes: [u8], at: u64, tag: [u8]) -> bool {
+    if at + tag.len() > bytes.len() { return false }
+    for i in 0..tag.len() { if bytes[at + i] != tag[i] { return false } }
+    true
+}
+
+/// EXIF and XMP (APP1) and ICC profiles (APP2) are kept. Other APP2 data, such as
+/// the index of embedded previews, holds file offsets that a new file breaks.
+fn is_kept(bytes: [u8], seg: Segment) -> bool {
+    seg.marker == 0xe1 || seg.marker == 0xe2 && starts_with(bytes, seg.at + 4, std.bytes.of_str("ICC_PROFILE").view_of())
+}
+
+/// `encoded` with the EXIF, XMP and ICC segments of `original`. EXIF holds the
+/// rotation, so without it portrait photos would show sideways.
+pub fn copy_metadata(original: [u8], encoded: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(encoded.len() + 65536)
+    // The JFIF segment (APP0), if there is one, has to stay first.
+    let split: u64 = 2
+    if segment_at(encoded, 2) is .Some(first) { if first.marker == 0xe0 { split = first.end } }
+    out.push_bytes(encoded[0..split])
+    let at: u64 = 2
+    while segment_at(original, at) is .Some(seg) {
+        if is_kept(original, seg) { out.push_bytes(original[seg.at..seg.end]) }
+        at = seg.end
+    }
+    out.push_bytes(encoded[split..encoded.len()])
+    out
+}

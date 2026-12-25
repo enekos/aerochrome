@@ -1,0 +1,73 @@
+namespace aerochrome.tests
+
+fn one(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    aerochrome.film.develop(r, g, b, aerochrome.film.leaf_curve().view_of())
+}
+
+test "leaves turn red" {
+    let (r, g, b) = one(70, 120, 40)
+    assert r > 120 && g < 60 && b < 90
+}
+
+test "skin, sky and gray keep their color" {
+    assert one(224, 172, 140) == (224, 172, 140)
+    assert one(90, 140, 220) == (90, 140, 220)
+    assert one(128, 128, 128) == (128, 128, 128)
+    assert one(0, 0, 0) == (0, 0, 0)
+}
+
+test "alpha is kept" {
+    let px: Vec<u8> = [70, 120, 40, 9]
+    aerochrome.film.develop_rgba(mut px.view_of_mut())
+    assert px[3] == 9 && px[0] > px[1]
+}
+
+test "output paths" {
+    assert aerochrome.output_path("trip/DSC_1.JPG", .None, "jpg") == "trip/DSC_1-aero.jpg"
+    assert aerochrome.output_path("a.b/photo", .None, "png") == "a.b/photo-aero.png"
+    assert aerochrome.output_path("trip/x.y.jpg", .Some("out"), "jpg") == "out/x.y-aero.jpg"
+}
+
+test "arguments" {
+    let o = aerochrome.parse_args(["-q", "80", "-o", "out", "a.jpg", "b.jpg"])?
+    assert o.quality == 80 && o.photos.len() == 2 && !o.force
+    let bad = try { aerochrome.parse_args(["-q", "0", "a.jpg"])?; false } catch { aerochrome.BadArgs.BadQuality => true, _ => ? }
+    assert bad
+}
+
+test "a JPEG keeps EXIF and ICC but not preview offsets" {
+    let pixels: Vec<u8> = []
+    for _ in 0..64u64 { pixels.push(70); pixels.push(120); pixels.push(40); pixels.push(255) }
+    let plain = image.jpeg_encode(image.Image { w: 8, h: 8, pixels: move pixels }, 95)?
+    let exif: Vec<u8> = [0xff, 0xe1, 0, 8, 'E', 'x', 'i', 'f', 0, 0]
+    let mpf: Vec<u8> = [0xff, 0xe2, 0, 6, 'M', 'P', 'F', 0]
+    let source: Vec<u8> = []
+    source.push_bytes(plain[0..2])
+    source.push_bytes(exif.view_of())
+    source.push_bytes(mpf.view_of())
+    source.push_bytes(plain[2..plain.len()])
+    let (out, ext) = aerochrome.develop_file(source.view_of(), 95)?
+    assert ext == "jpg"
+    let has_exif = false
+    let has_mpf = false
+    for i in 0..out.len() - 4 {
+        if out[i] == 'E' && out[i + 1] == 'x' && out[i + 2] == 'i' && out[i + 3] == 'f' { has_exif = true }
+        if out[i] == 'M' && out[i + 1] == 'P' && out[i + 2] == 'F' { has_mpf = true }
+    }
+    assert has_exif && !has_mpf
+    let photo = image.decode(out.view_of(), image.Caps.default())?
+    assert photo.w == 8 && photo.pixels[0] > photo.pixels[1]
+}
+
+test "an existing file is not replaced without -f" {
+    provide { std.sys.MemFs } {
+        let pixels: Vec<u8> = [70, 120, 40, 255]
+        std.sys.Fs.write("a.png", image.png_encode(image.Image { w: 1, h: 1, pixels: move pixels })?)?
+        std.sys.write_text("a-aero.png", "mine")?
+        let o = aerochrome.parse_args(["a.png"])?
+        assert aerochrome.run_one("a.png", o).is_err()
+        assert std.sys.Fs.read_text("a-aero.png")? == "mine"
+        o.force = true
+        assert aerochrome.run_one("a.png", o).is_ok()
+    }
+}

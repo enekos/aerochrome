@@ -1,0 +1,8 @@
+/// Turns photos into the Kodak Aerochrome look: green foliage becomes crimson.
+Package {
+    name: "aerochrome"
+    entry: "aerochrome.main"
+    toolchain: "0.0.23"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "image", source: .Blood, caps: [] }]
+}
