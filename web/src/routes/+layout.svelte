@@ -1,0 +1,11 @@
+<script lang="ts">
+  import '@enekos/osagai/styles/theme.css';
+  import '@enekos/osagai/styles/base.css';
+  import { Overlays } from '@enekos/osagai';
+  import '../app.css';
+
+  let { children } = $props();
+</script>
+
+{@render children()}
+<Overlays />

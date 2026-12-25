@@ -4,8 +4,18 @@ Turn photos into the look of Kodak Aerochrome infrared film: living vegetation
 becomes saturated pink and magenta, conifers turn dark crimson, skies deepen,
 and clouds stay pale. Written in [Blood](https://github.com/anomalyco/blood).
 
-**You do not need Blood to use it.** Install a prebuilt binary, the Lightroom
-Classic plug-in, or the Photoshop-compatible LUT.
+**You do not need Blood to use it.** Use the web converter, install a prebuilt
+binary, the Lightroom Classic plug-in, or the Photoshop-compatible LUT.
+
+## Use in your browser
+
+Open **[aerochrome.pages.dev](https://aerochrome.pages.dev/)**,
+drop in JPEG, PNG, WebP, GIF or BMP photos, compare before and after, and
+download full-resolution results. Batch conversion is supported. Photos never
+leave the device: the app is static SvelteKit + osagai, with conversion in a
+Web Worker. No account, backend or toolchain is needed.
+
+The source and deployment instructions live in [`web/`](web/README.md).
 
 ## Install
 

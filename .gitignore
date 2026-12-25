@@ -1,5 +1,8 @@
 /aerochrome
 /dist/
 /Aerochrome.cube
+web/node_modules/
+web/.svelte-kit/
+web/build/
 .blood/
 .DS_Store
