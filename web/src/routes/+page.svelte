@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import {
     Badge, Button, Card, Dropzone, Notice, Page, Progress, Slider, Tile, errorMessage, toast
   } from '@enekos/osagai';
@@ -40,6 +40,11 @@
     if (supported.length > 0) void runQueue();
   }
 
+  async function revealJob(id: number) {
+    await tick();
+    document.getElementById(`job-${id}`)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+  }
+
   async function runQueue() {
     if (running) return;
     running = true;
@@ -57,6 +62,9 @@
               ...job, status: 'done', result,
               resultUrl: URL.createObjectURL(result.blob), outputName: outputName(job.file.name)
             };
+            if (jobs.filter((candidate) => candidate.status === 'done').length === 1) {
+              await revealJob(job.id);
+            }
           }
         } catch (error) {
           const index = jobs.findIndex((candidate) => candidate.id === job.id);
@@ -66,6 +74,13 @@
       }
     } finally {
       running = false;
+      const developed = jobs.filter((job) => job.status === 'done').length;
+      const failed = jobs.filter((job) => job.status === 'error').length;
+      if (developed > 0) {
+        toast.ok(failed > 0
+          ? `${developed} developed; ${failed} could not be converted.`
+          : `${developed} photo${developed === 1 ? '' : 's'} developed and ready to download.`);
+      }
     }
   }
 
@@ -111,24 +126,31 @@
 
   <section class="hero" id="convert">
     <div class="hero-copy">
-      <Badge>Free · Open source · 100% private</Badge>
+      <Badge>Free · Open source · No account</Badge>
       <h1>See the <span>invisible.</span></h1>
-      <p class="lede">Turn ordinary photos into the pink-and-magenta world of Kodak Aerochrome. No account. No upload. Just your images and a little infrared magic.</p>
+      <p class="lede">Turn ordinary photos into the pink-and-magenta world of Kodak Aerochrome, directly in your browser.</p>
       <div class="hero-notes">
         <span>Full resolution</span><span>EXIF orientation</span><span>Batch conversion</span>
       </div>
     </div>
-    <Card padding="md" tone="accent">
-      <Dropzone
-        title="Drop photos to develop"
-        hint="or click to browse · JPEG, PNG, WebP, GIF, BMP"
-        accept={ACCEPT}
-        multiple
-        busy={running}
-        onfiles={addFiles}
-      />
-      <p class="privacy"><strong>Your photos never leave this device.</strong><br />Conversion runs locally in your browser.</p>
-    </Card>
+    <div class="converter">
+      <Card padding="md" tone="accent">
+        <Dropzone
+          title="Drop photos here"
+          hint="or click to choose from your device"
+          accept={ACCEPT}
+          multiple
+          onfiles={addFiles}
+        />
+        <p class="privacy"><strong>Photos never leave your device and are never uploaded to any server.</strong><br />Every pixel is converted locally in your browser.</p>
+      </Card>
+      <ol class="workflow-steps" aria-label="How to convert a photo">
+        <li><span>1</span>Drop photos</li>
+        <li><span>2</span>Compare the look</li>
+        <li><span>3</span>Download</li>
+      </ol>
+      <p class="format-note">JPEG, PNG, WebP, GIF or BMP · Full resolution · Batch conversion</p>
+    </div>
   </section>
 
   {#if jobs.length > 0}
@@ -138,10 +160,16 @@
         <Button onclick={clearJobs} disabled={running}>Clear all</Button>
       </div>
       {#each jobs as job (job.id)}
+        <div class="job-card" id={`job-${job.id}`}>
         <Card padding="md">
           <div class="job-heading">
             <div class="job-name"><strong>{job.file.name}</strong><span>{formatBytes(job.file.size)}</span></div>
-            <Button size="sm" label="Remove photo" icon="x" onclick={() => removeJob(job)} disabled={job.status === 'processing'} />
+            <div class="job-actions">
+              {#if job.status === 'done'}
+                <Button variant="primary" size="sm" icon="download" href={job.resultUrl} download={job.outputName}>Download</Button>
+              {/if}
+              <Button size="sm" label="Remove photo" icon="x" onclick={() => removeJob(job)} disabled={job.status === 'processing'} />
+            </div>
           </div>
           {#if job.status === 'queued'}
             <div class="pending"><Progress value={null} label={`Waiting to convert ${job.file.name}`} /><span>Waiting…</span></div>
@@ -160,12 +188,12 @@
             </div>
             <div class="job-footer">
               <span>{job.result.width} × {job.result.height} · {formatBytes(job.result.blob.size)}</span>
-              <Button variant="primary" icon="download" href={job.resultUrl} download={job.outputName}>Download</Button>
             </div>
           {:else if job.status === 'error'}
             <Notice tone="error" title="Could not convert this photo">{job.message}</Notice>
           {/if}
         </Card>
+        </div>
       {/each}
     </section>
   {/if}

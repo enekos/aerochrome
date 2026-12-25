@@ -12,8 +12,9 @@ binary, the Lightroom Classic plug-in, or the Photoshop-compatible LUT.
 Open **[aerochrome.pages.dev](https://aerochrome.pages.dev/)**,
 drop in JPEG, PNG, WebP, GIF or BMP photos, compare before and after, and
 download full-resolution results. Batch conversion is supported. Photos never
-leave the device: the app is static SvelteKit + osagai, with conversion in a
-Web Worker. No account, backend or toolchain is needed.
+leave the device and are never uploaded to any server: the app is static
+SvelteKit + osagai, with conversion in a Web Worker. No account, backend or
+toolchain is needed.
 
 The source and deployment instructions live in [`web/`](web/README.md).
 
