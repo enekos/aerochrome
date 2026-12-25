@@ -46,8 +46,8 @@ jobs:
         run: |
           Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.23/${{ matrix.bloodAsset }}" -OutFile "$env:RUNNER_TEMP\blood.zip"
           Expand-Archive -Path "$env:RUNNER_TEMP\blood.zip" -DestinationPath "$env:RUNNER_TEMP\blood"
-          if (-not (Test-Path "$env:RUNNER_TEMP\blood\blood.exe")) { throw 'Blood executable missing from release archive' }
-          "BLOOD=$env:RUNNER_TEMP\blood\blood.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if (-not (Test-Path "$env:RUNNER_TEMP\blood\bin\blood.exe")) { throw 'Blood executable missing from release archive' }
+          "BLOOD=$env:RUNNER_TEMP\blood\bin\blood.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Test and package (Linux and macOS)
         if: runner.os != 'Windows'
