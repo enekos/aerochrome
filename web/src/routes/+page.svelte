@@ -211,7 +211,7 @@
     <div class="section-heading"><div><span class="eyebrow">One look, every workflow</span><h2>Use it anywhere.</h2></div></div>
     <div class="app-grid">
       <Tile title="Lightroom Classic" description="Develop selected photos and import the results with the bundled plug-in." href={`${repository}#lightroom-classic`}>Plug-and-play installer</Tile>
-      <Tile title="Photoshop · Affinity · Resolve" description="Apply the same transform as a standard 65³ .cube color lookup." href={`${repository}#photoshop-affinity-photo-davinci-resolve-darktable`}>No compiler required</Tile>
+      <Tile title="People, too" description="Spatial skin context keeps faces luminous, recovers lip color and avoids green skin—without smoothing facial detail." href={`${repository}#how-the-film-simulation-works`}>Portrait-friendly film</Tile>
       <Tile title="Command line" description="Batch-convert full-resolution photos locally with a single prebuilt binary." href={`${repository}#command-line`}>Linux · macOS · Windows</Tile>
     </div>
   </section>

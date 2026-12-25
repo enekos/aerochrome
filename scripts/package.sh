@@ -19,19 +19,16 @@ ENGINE_NAME="aerochrome-$PLATFORM"
 DIST="$ROOT/dist"
 STAGE="$DIST/stage-$PLATFORM"
 rm -rf "$STAGE"
-mkdir -p "$STAGE/bin" "$STAGE/luts" "$DIST"
+mkdir -p "$STAGE/bin" "$DIST"
 
 cd "$ROOT"
 "$BLOOD" pkg fetch
 "$BLOOD" test
 "$BLOOD" build --release -o "$STAGE/bin/$ENGINE_NAME"
-"$STAGE/bin/$ENGINE_NAME" lut -f -o "$STAGE/luts/Aerochrome.cube"
-
 cp README.md LICENSE install.sh install.ps1 "$STAGE/"
 cp -R integrations "$STAGE/"
 
 cp "$STAGE/bin/$ENGINE_NAME" "$DIST/$ENGINE_NAME"
-cp "$STAGE/luts/Aerochrome.cube" "$DIST/Aerochrome.cube"
 
 case "$PLATFORM" in
     macos-*)

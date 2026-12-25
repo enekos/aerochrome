@@ -78,8 +78,41 @@ test "grays and black keep their color" {
 
 test "alpha is kept" {
     let px: Vec<u8> = [70, 120, 40, 9]
-    aerochrome.film.develop_rgba(mut px.view_of_mut())
+    aerochrome.film.develop_rgba(mut px.view_of_mut(), 1, 1)
     assert px[3] == 9 && px[0] > px[1]
+}
+
+test "nearby skin restores natural red lips" {
+    let px: Vec<u8> = []
+    for y in 0..201u64 {
+        for x in 0..201u64 {
+            let lip = x >= 90 && x < 110 && y >= 95 && y < 105
+            px.push(if lip { 160 } else { 180 })
+            px.push(if lip { 50 } else { 120 })
+            px.push(if lip { 80 } else { 100 })
+            px.push(255)
+        }
+    }
+    let at = (100 * 201 + 100) * 4
+    aerochrome.film.develop_rgba(mut px.view_of_mut(), 201, 201)
+    assert px[at] > px[at + 1] && px[at] > px[at + 2]
+}
+
+test "saturated red fabric still follows the film response" {
+    let px: Vec<u8> = []
+    for _ in 0..400u64 { px.push(200); px.push(40); px.push(30); px.push(255) }
+    aerochrome.film.develop_rgba(mut px.view_of_mut(), 20, 20)
+    assert px[1] > 150 && px[1] > px[2] && px[0] > px[2]
+}
+
+test "deep olive skin becomes warm instead of green" {
+    let (r, g, b) = one(100, 80, 50)
+    assert r > g && g > b && r > 90
+}
+
+test "bright neutral fabric does not become lavender" {
+    let (r, g, b) = one(220, 225, 230)
+    assert r >= g - 4 && b >= g && b - g < 8
 }
 
 test "output paths" {
@@ -92,41 +125,6 @@ test "arguments" {
     let o = aerochrome.parse_args(["-q", "80", "-o", "out", "a.jpg", "b.jpg"])?
     assert o.quality == 80 && o.photos.len() == 2 && !o.force
     let bad = try { aerochrome.parse_args(["-q", "0", "a.jpg"])?; false } catch { aerochrome.BadArgs.BadQuality => true, _ => ? }
-    assert bad
-}
-
-fn close(a: f64, b: f64) -> bool { a - b < 0.75 && b - a < 0.75 }
-
-fn check_lut_cell(lines: [str], ri: u64, gi: u64, bi: u64, r: u8, g: u8, b: u8) {
-    // Five header lines; red varies fastest, then green, then blue.
-    let n = aerochrome.film.LUT_SIZE
-    let fields = lines[5 + ri + gi * n + bi * n * n].split(" ")
-    let rr = std.num.parse_f64(fields[0]) ?? -1.0
-    let gg = std.num.parse_f64(fields[1]) ?? -1.0
-    let bb = std.num.parse_f64(fields[2]) ?? -1.0
-    let (er, eg, eb) = aerochrome.film.develop(r, g, b, aerochrome.film.new_film())
-    assert close(rr * 255.0, er.to_f32().to_f64())
-    assert close(gg * 255.0, eg.to_f32().to_f64())
-    assert close(bb * 255.0, eb.to_f32().to_f64())
-}
-
-test "LUT export matches the film transform" {
-    let n = aerochrome.film.LUT_SIZE
-    let lines = aerochrome.film.cube_lut().lines()
-    assert lines.len() == 5 + n * n * n
-    assert lines[0] == "TITLE \"Aerochrome\""
-    assert lines[2] == "LUT_3D_SIZE 65"
-    check_lut_cell(lines.view_of(), 0, 0, 0, 0, 0, 0)
-    check_lut_cell(lines.view_of(), n - 1, 0, 0, 255, 0, 0)
-    check_lut_cell(lines.view_of(), 0, n - 1, 0, 0, 255, 0)
-    check_lut_cell(lines.view_of(), 0, 0, n - 1, 0, 0, 255)
-    check_lut_cell(lines.view_of(), 32, 32, 32, 128, 128, 128)
-}
-
-test "LUT arguments" {
-    let o = aerochrome.parse_lut_args(["-o", "film.cube", "-f"])?
-    assert o.output == "film.cube" && o.force && !o.help
-    let bad = try { aerochrome.parse_lut_args(["photo.jpg"])?; false } catch { aerochrome.BadArgs.UnknownFlag { .. } => true, _ => ? }
     assert bad
 }
 

@@ -18,7 +18,7 @@ self.onmessage = async (event: MessageEvent<File>) => {
     bitmap.close();
 
     const image = context.getImageData(0, 0, canvas.width, canvas.height);
-    developImage(image.data);
+    developImage(image.data, image.width, image.height);
     context.putImageData(image, 0, 0);
     const type = outputType(file.name);
     const blob = type === 'image/jpeg'

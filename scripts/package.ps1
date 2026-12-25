@@ -10,7 +10,7 @@ $Dist = Join-Path $Root 'dist'
 $Stage = Join-Path $Dist "stage-$Platform"
 
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
-New-Item -ItemType Directory -Path "$Stage\bin", "$Stage\luts", $Dist -Force | Out-Null
+New-Item -ItemType Directory -Path "$Stage\bin", $Dist -Force | Out-Null
 
 Push-Location $Root
 try {
@@ -22,8 +22,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'blood build failed' }
 
     $Engine = "$Stage\bin\$EngineName"
-    & $Engine lut -f -o "$Stage\luts\Aerochrome.cube"
-    if ($LASTEXITCODE -ne 0) { throw 'LUT generation failed' }
 
     Copy-Item README.md, LICENSE, install.sh, install.ps1 $Stage
     Copy-Item integrations $Stage -Recurse
@@ -31,7 +29,6 @@ try {
     Copy-Item $Engine "$Stage\integrations\lightroom\Aerochrome.lrplugin\bin\$EngineName" -Force
 
     Copy-Item $Engine "$Dist\$EngineName" -Force
-    Copy-Item "$Stage\luts\Aerochrome.cube" "$Dist\Aerochrome.cube" -Force
     Compress-Archive -Path "$Stage\integrations\lightroom\Aerochrome.lrplugin" -DestinationPath "$Dist\Aerochrome.lrplugin-$Platform.zip" -Force
     Compress-Archive -Path "$Stage\*" -DestinationPath "$Dist\aerochrome-$Platform.zip" -Force
     Write-Host "Release assets are in $Dist"

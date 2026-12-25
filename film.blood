@@ -1,83 +1,35 @@
 namespace aerochrome.film
 
-// Kodak Aerochrome (EIR) does not record red, green and blue: behind a yellow
-// filter (Wratten 12) its three layers record near infrared, visible red and
-// visible green, and print them as red, green and blue. Foliage reflects both
-// infrared and green, so it prints as red plus blue: pink to magenta. This
-// file simulates those three layers instead of rotating hues.
-//
-// A normal photograph has no infrared channel, so NIR is estimated: for most
-// materials it tracks visible brightness, while healthy vegetation reflects
-// several times more infrared than green light (the "red edge" near 700 nm).
+// Aerochrome's three layers record near infrared, visible red and visible
+// green behind a yellow filter, then print them as red, green and blue.
+// The visible photograph supplies an estimate of those layers. Portraits need
+// spatial context too: lips and shaded skin must not become green fabric.
 
-/// Infrared reflectance of healthy foliage, relative to its visible green.
-/// Broadleaf plants sit near 3x; conifers and drying leaves reflect less, so
-/// they come out darker and browner, as on the real film.
 const NIR_GAIN: f32 = 3.7
 const CONIFER_NIR_DROP: f32 = 0.75
-
-/// Soft shoulder in the infrared layer, retaining color and texture in the
-/// brightest leaves instead of clipping them to one flat pink.
 const NIR_SHOULDER: f32 = 0.30
-
-/// A camera's red channel is much broader than the film's red-sensitive layer,
-/// so a leaf's visible red is overestimated. Yellow-green foliage keeps more
-/// of it and becomes scarlet; broadleaf green becomes saturated magenta.
 const VEG_RED_WARM: f32 = 0.42
 const VEG_RED_PINK: f32 = 0.28
-
-/// Extra density of the film's blue-forming layer in foliage: real Aerochrome
-/// pinks lean magenta (hue near 330), not scarlet.
 const VEG_PINK: f32 = 0.20
 const VEG_WARM_BLUE_DROP: f32 = 0.30
-
-/// Clear sky scatters far less infrared than blue light (Rayleigh scattering
-/// falls as wavelength^-4), so the film's infrared layer stays dark under a
-/// blue sky while a white cloud is unaffected.
 const SKY_NIR_ATTEN: f32 = 0.75
 const SKY_BLUE_LEAK: f32 = 0.03
-
-/// A restrained pink tint in bright, cool neutral tones reproduces the colored
-/// cloud shadows of film scans without tinting every gray in the photograph.
 const CLOUD_TINT: f32 = 0.28
-
-/// The yellow filter is not perfect: a little blue light keeps skies blue
-/// instead of black. GREEN_TO_BLUE + BLUE_LEAK is 1 so grays stay neutral.
 const GREEN_TO_BLUE: f32 = 0.85
 const BLUE_LEAK: f32 = 0.15
-
-/// Infrared of non-vegetation, from visible red and green.
 const NIR_FROM_RED: f32 = 0.45
 const NIR_FROM_GREEN: f32 = 0.55
-
-/// Shadow-opening slide-film contrast; true black and white remain fixed.
 const CONTRAST: f32 = 0.32
 const SHADOW_LIFT: f32 = 0.50
-
-/// Hues, in degrees, that count as living vegetation: the infrared boost fades
-/// in over FADE_IN and out over FADE_OUT, so skin and sky are not boosted.
-const FADE_IN_FROM: f32 = 42.0
-const FADE_IN_TO: f32 = 60.0
-const FADE_OUT_FROM: f32 = 155.0
-const FADE_OUT_TO: f32 = 185.0
-
-/// Grays have no vegetation signal; the boost is full from this saturation up.
-const GRAY_BELOW: f32 = 0.06
-const COLOR_FROM: f32 = 0.28
-
-/// Steps in the linear-to-display table. One extra entry so a pixel at 1.0
-/// can still interpolate.
+const SKIN_CONTRAST: f32 = 0.12
+const SKIN_SHADOW_LIFT: f32 = 0.40
+const SKIN_WARM: f32 = 0.025
 const ENCODE_STEPS: u64 = 4096
 
-/// Grid size of the exported editor LUT. A dense grid keeps hue transitions
-/// close to the direct transform while remaining a standard .cube file.
-pub const LUT_SIZE: u64 = 65
-
-/// Lookup tables: sRGB to linear light, and linear light back to a display
-/// byte with the film's contrast already applied.
 pub struct Film {
     to_linear: Vec<f32> = []
     to_display: Vec<f32> = []
+    to_skin_display: Vec<f32> = []
 }
 
 fn smooth(from: f32, to: f32, x: f32) -> f32 {
@@ -95,144 +47,197 @@ fn linear_to_srgb(c: f32) -> f32 {
     1.055 * c.pow(1.0 / 2.4) - 0.055
 }
 
-/// Shadow-lift followed by gentle contrast through (0, 0) and (1, 1), with
-/// no hard clipping at either endpoint.
-fn contrast(x: f32) -> f32 {
-    // Open deep shadows without lifting true black or flattening highlights.
-    // This algebraic curve closely tracks a 0.85 display gamma, but avoids a
-    // second power operation per table entry.
-    let lifted = x + SHADOW_LIFT * x * (1.0 - x) * (1.0 - x)
+fn tone(x: f32, amount: f32, lift: f32) -> f32 {
+    let lifted = x + lift * x * (1.0 - x) * (1.0 - x)
     let d = 2.0 * lifted - 1.0
-    (lifted + CONTRAST * (lifted - 0.5) * (1.0 - d * d)).clamp(0.0, 1.0)
+    (lifted + amount * (lifted - 0.5) * (1.0 - d * d)).clamp(0.0, 1.0)
 }
 
 pub fn new_film() -> Film {
     let f = Film {}
     for i in 0..256u64 { f.to_linear.push(srgb_to_linear(i.to_f32() / 255.0)) }
     for i in 0..ENCODE_STEPS + 1 {
-        f.to_display.push(contrast(linear_to_srgb(i.to_f32() / ENCODE_STEPS.to_f32())))
+        let linear = i.to_f32() / ENCODE_STEPS.to_f32()
+        let display = linear_to_srgb(linear)
+        f.to_display.push(tone(display, CONTRAST, SHADOW_LIFT))
+        f.to_skin_display.push(tone(display, SKIN_CONTRAST, SKIN_SHADOW_LIFT))
     }
     f
 }
 
-/// Linear light to a display byte, interpolating the table.
-fn encode(f: Film, x: f32) -> u8 {
+fn encode_table(f: Film, x: f32, skin: bool) -> u8 {
     let pos = x.clamp(0.0, 1.0) * ENCODE_STEPS.to_f32()
     let i = std.num.min(pos.to_u64(), ENCODE_STEPS - 1)
     let t = pos - i.to_f32()
-    let v = f.to_display[i] * (1.0 - t) + f.to_display[i + 1] * t
+    let table = if skin { f.to_skin_display.view_of() } else { f.to_display.view_of() }
+    let v = table[i] * (1.0 - t) + table[i + 1] * t
     (v * 255.0 + 0.5).to_u8()
 }
 
-/// The Aerochrome color of one pixel, using tables from `new_film`.
-pub fn develop(r: u8, g: u8, b: u8, f: Film) -> (u8, u8, u8) {
+fn mix_byte(a: u8, b: u8, t: f32) -> u8 {
+    (a.to_f32() * (1.0 - t) + b.to_f32() * t + 0.5).to_u8()
+}
+
+struct ColorInfo {
+    hue: f32
+    sat: f32
+    luma: f32
+    r: f32
+    g: f32
+    b: f32
+}
+
+fn color_info(r: u8, g: u8, b: u8) -> ColorInfo {
+    let hi = std.num.max(r, std.num.max(g, b)).to_f32()
+    let lo = std.num.min(r, std.num.min(g, b)).to_f32()
+    let span = hi - lo
+    let rf = r.to_f32()
+    let gf = g.to_f32()
+    let bf = b.to_f32()
+    let hue = if span == 0.0 { 0.0 }
+        else if hi == gf { 120.0 + 60.0 * (bf - rf) / span }
+        else if hi == rf { 60.0 * (gf - bf) / span }
+        else { 240.0 + 60.0 * (rf - gf) / span }
+    let wrapped = if hue < 0.0 { hue + 360.0 } else { hue }
+    ColorInfo {
+        hue: wrapped,
+        sat: if hi == 0.0 { 0.0 } else { span / hi },
+        luma: (0.2126 * srgb_to_linear(rf / 255.0) + 0.7152 * srgb_to_linear(gf / 255.0)
+            + 0.0722 * srgb_to_linear(bf / 255.0)),
+        r: rf / 255.0, g: gf / 255.0, b: bf / 255.0,
+    }
+}
+
+/// High-confidence skin only. Red fabric and orange wood do not supply the
+/// neighborhood evidence used to recover lips and difficult skin shadows.
+fn skin_seed(c: ColorInfo) -> f32 {
+    smooth(5.0, 14.0, c.hue) * (1.0 - smooth(48.0, 60.0, c.hue))
+        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.78, 0.96, c.sat))
+        * smooth(0.008, 0.035, c.luma) * smooth(-0.045, 0.005, c.r - c.g)
+        * smooth(-0.32, -0.12, c.b - c.g)
+}
+
+/// Normalized separable box blur, O(n) and independent of the radius.
+fn box_blur(values: [f32], width: u64, height: u64, radius: u64) -> Vec<f32> {
+    let horizontal: Vec<f32> = []
+    for _ in 0..values.len() { horizontal.push(0.0) }
+    let prefix: Vec<f32> = []
+    for _ in 0..std.num.max(width, height) + 1 { prefix.push(0.0) }
+    for y in 0..height {
+        prefix[0] = 0.0
+        for x in 0..width { prefix[x + 1] = prefix[x] + values[y * width + x] }
+        for x in 0..width {
+            let from = if x > radius { x - radius } else { 0 }
+            let to = std.num.min(width, x + radius + 1)
+            horizontal[y * width + x] = (prefix[to] - prefix[from]) / (to - from).to_f32()
+        }
+    }
+    let output: Vec<f32> = []
+    for _ in 0..values.len() { output.push(0.0) }
+    for x in 0..width {
+        prefix[0] = 0.0
+        for y in 0..height { prefix[y + 1] = prefix[y] + horizontal[y * width + x] }
+        for y in 0..height {
+            let from = if y > radius { y - radius } else { 0 }
+            let to = std.num.min(height, y + radius + 1)
+            output[y * width + x] = (prefix[to] - prefix[from]) / (to - from).to_f32()
+        }
+    }
+    output
+}
+
+fn spatial_skin(pixels: [u8], width: u64, height: u64) -> Vec<f32> {
+    let seeds: Vec<f32> = []
+    let at: u64 = 0
+    while at + 4 <= pixels.len() {
+        seeds.push(skin_seed(color_info(pixels[at], pixels[at + 1], pixels[at + 2])))
+        at += 4
+    }
+    let short = std.num.min(width, height)
+    let support = box_blur(seeds.view_of(), width, height, std.num.max(2, short * 18 / 1000))
+    let lip_support = box_blur(seeds.view_of(), width, height, std.num.max(6, short * 90 / 1000))
+    let i: u64 = 0
+    let p: u64 = 0
+    while p + 4 <= pixels.len() {
+        let c = color_info(pixels[p], pixels[p + 1], pixels[p + 2])
+        let hue = if c.hue > 300.0 { c.hue - 360.0 } else { c.hue }
+        let broad = smooth(-20.0, -8.0, hue) * (1.0 - smooth(52.0, 66.0, hue))
+            * smooth(0.018, 0.05, c.sat) * (1.0 - smooth(0.94, 0.995, c.sat))
+            * smooth(0.008, 0.035, c.luma) * smooth(-0.06, 0.005, c.r - c.g)
+            * smooth(-0.36, -0.14, c.b - c.g)
+        let lip = smooth(-32.0, -12.0, hue) * (1.0 - smooth(2.0, 14.0, hue))
+            * smooth(0.16, 0.38, c.sat) * (1.0 - smooth(0.65, 0.85, c.sat))
+        let contextual = broad * smooth(0.055, 0.32, support[i])
+        let lips = lip * smooth(0.001, 0.04, lip_support[i])
+        seeds[i] = std.num.max(seeds[i], std.num.max(contextual, lips))
+        i += 1
+        p += 4
+    }
+    seeds
+}
+
+/// Develop one pixel with nonnegative skin confidence in the range 0 to 1.
+fn develop_with_skin(r: u8, g: u8, b: u8, f: Film, skin: f32) -> (u8, u8, u8) {
     let rl = f.to_linear[r.to_u64()]
     let gl = f.to_linear[g.to_u64()]
     let bl = f.to_linear[b.to_u64()]
-
-    // Non-vegetation infrared follows visible brightness: clouds stay white,
-    // water and asphalt stay dark, red paint keeps some infrared.
-    let nir = NIR_FROM_RED * rl + NIR_FROM_GREEN * gl
-    let veg: f32 = 0.0
-    let hue: f32 = 0.0
-    let sat: f32 = 0.0
-    let pink: f32 = 1.0
-    if r != g || g != b {
-        let hi = std.num.max(r, std.num.max(g, b)).to_f32()
-        let lo = std.num.min(r, std.num.min(g, b)).to_f32()
-        let span = hi - lo
-        let rf = r.to_f32()
-        let gf = g.to_f32()
-        let bf = b.to_f32()
-        hue = if hi == gf { 120.0 + 60.0 * (bf - rf) / span }
-            else if hi == rf { 60.0 * (gf - bf) / span }
-            else { 240.0 + 60.0 * (rf - gf) / span }
-        sat = span / hi
-        veg = smooth(FADE_IN_FROM, FADE_IN_TO, hue)
-            * (1.0 - smooth(FADE_OUT_FROM, FADE_OUT_TO, hue))
-            * smooth(GRAY_BELOW, COLOR_FROM, sat)
-        pink = smooth(58.0, 125.0, hue)
-        if veg > 0.0 {
-            // Yellow-green foliage glows warm, broadleaf turns pink, and
-            // blue-green conifers reflect less infrared and stay darker.
-            let gain = NIR_GAIN - CONIFER_NIR_DROP * smooth(125.0, 180.0, hue)
-            let x = gl * gain
-            let leaf_nir = x / (1.0 + NIR_SHOULDER * x)
-            nir += (leaf_nir - nir) * veg
-        }
-    }
+    let c = color_info(r, g, b)
+    let veg = smooth(42.0, 60.0, c.hue) * (1.0 - smooth(155.0, 185.0, c.hue))
+        * smooth(0.06, 0.28, c.sat)
+    let pink = smooth(58.0, 125.0, c.hue)
+    let gain = NIR_GAIN - CONIFER_NIR_DROP * smooth(125.0, 180.0, c.hue)
+    let x = gl * gain
+    let leaf_nir = x / (1.0 + NIR_SHOULDER * x)
+    let nir = (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)
+        + (leaf_nir - (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)) * veg
     let sky = smooth(0.02, 0.20, bl - std.num.max(rl, gl))
     nir *= 1.0 - SKY_NIR_ATTEN * sky
-
-    // The film prints infrared as red, visible red as green, visible green as
-    // blue. Foliage therefore mixes red with blue into magenta, while blue
-    // light is mostly absorbed by the yellow filter.
     let out_r = nir
     let out_g = rl * (1.0 - (VEG_RED_WARM + VEG_RED_PINK * pink) * veg)
     let out_b = GREEN_TO_BLUE * gl + BLUE_LEAK * bl + SKY_BLUE_LEAK * bl * sky
         + (VEG_PINK * (1.0 + pink) - VEG_WARM_BLUE_DROP * (1.0 - pink)) * gl * veg
-
-    // Preserve the sky's blue rather than letting the channel swap turn it
-    // cyan. Blue haze and blue fabric get the same treatment; clouds, where
-    // blue does not exceed the other channels, are unaffected.
     out_r = out_r * (1.0 - sky) + (0.10 * rl + 0.07 * bl) * sky
     out_g = out_g * (1.0 - sky) + (0.30 * rl + 0.25 * gl + 0.10 * bl) * sky
     out_b = out_b * (1.0 - sky) + (0.22 * gl + 0.60 * bl) * sky
-
-    let luma = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
-    let cloud = smooth(0.0, 0.10, bl - rl) * smooth(0.20, 0.65, luma)
-        * (1.0 - smooth(0.06, 0.18, sat))
+    let cloud = smooth(0.0, 0.10, bl - rl) * smooth(0.20, 0.65, c.luma)
+        * (1.0 - smooth(0.06, 0.18, c.sat))
     out_r *= 1.0 + CLOUD_TINT * cloud
     out_g *= 1.0 - 0.35 * CLOUD_TINT * cloud
     out_b *= 1.0 + 0.50 * CLOUD_TINT * cloud
 
-    // Skin and brown wood use a separate pale, natural rendering. Saturated
-    // reds are excluded and still follow the film's yellow/green response.
-    let skin = smooth(8.0, 18.0, hue) * (1.0 - smooth(35.0, 50.0, hue))
-        * smooth(0.08, 0.18, sat) * (1.0 - smooth(0.72, 0.95, sat))
-    let keep = 0.90 * skin
-    out_r = out_r * (1.0 - keep) + rl * keep
-    out_g = out_g * (1.0 - keep) + (0.95 * gl + 0.05 * rl) * keep
-    out_b = out_b * (1.0 - keep) + (0.95 * bl + 0.05 * gl) * keep
+    let olive = smooth(30.0, 42.0, c.hue) * (1.0 - smooth(58.0, 72.0, c.hue)) * skin
+    let sr = rl * (1.0 + SKIN_WARM * 0.4 + 0.25 * olive)
+    let sg = gl * (1.0 - SKIN_WARM - 0.12 * olive) + rl * SKIN_WARM
+    let sb = bl * (1.0 - SKIN_WARM + 0.15 * olive) + gl * SKIN_WARM * 0.7 + rl * SKIN_WARM * 0.3
+    let ro = mix_byte(encode_table(f, out_r, false), encode_table(f, sr, true), skin)
+    let go = mix_byte(encode_table(f, out_g, false), encode_table(f, sg, true), skin)
+    let bo = mix_byte(encode_table(f, out_b, false), encode_table(f, sb, true), skin)
 
-    (encode(f, out_r), encode(f, out_g), encode(f, out_b))
+    // White fabric and teeth are not clouds. Keep bright neutral detail out
+    // of the pink cloud-shadow treatment without flattening colored clothing.
+    let neutral = (1.0 - smooth(0.045, 0.06, c.sat)) * smooth(0.25, 0.55, c.luma) * (1.0 - sky)
+    (mix_byte(ro, encode_table(f, rl, false), neutral),
+        mix_byte(go, encode_table(f, gl, false), neutral),
+        mix_byte(bo, encode_table(f, bl, false), neutral))
 }
 
-/// A 65x65x65 Adobe `.cube` LUT containing this exact transform, for
-/// Photoshop, Affinity Photo, DaVinci Resolve, darktable and other editors.
-/// Red varies fastest, then green, then blue, as the format requires.
-pub fn cube_lut() -> str {
-    let f = new_film()
-    let lines: Vec<str> = [
-        "TITLE \"Aerochrome\"",
-        "# Kodak Aerochrome infrared film simulation. sRGB in, sRGB out.",
-        "LUT_3D_SIZE 65",
-        "DOMAIN_MIN 0.0 0.0 0.0",
-        "DOMAIN_MAX 1.0 1.0 1.0",
-    ]
-    for bi in 0..LUT_SIZE {
-        for gi in 0..LUT_SIZE {
-            for ri in 0..LUT_SIZE {
-                let r = (ri.to_f32() * 255.0 / (LUT_SIZE - 1).to_f32() + 0.5).to_u8()
-                let g = (gi.to_f32() * 255.0 / (LUT_SIZE - 1).to_f32() + 0.5).to_u8()
-                let b = (bi.to_f32() * 255.0 / (LUT_SIZE - 1).to_f32() + 0.5).to_u8()
-                let (ro, go, bo) = develop(r, g, b, f)
-                lines.push("${ro.to_f32() / 255.0} ${go.to_f32() / 255.0} ${bo.to_f32() / 255.0}")
-            }
-        }
-    }
-    std.text.join(lines, "\n")
+pub fn develop(r: u8, g: u8, b: u8, f: Film) -> (u8, u8, u8) {
+    develop_with_skin(r, g, b, f, skin_seed(color_info(r, g, b)))
 }
 
-/// Develops packed RGBA pixels in place. Alpha is kept.
-pub fn develop_rgba(mut pixels: [u8]) {
+/// Develop packed RGBA pixels in place. Alpha and all facial texture remain
+/// untouched; only color and tone change.
+pub fn develop_rgba(mut pixels: [u8], width: u64, height: u64) {
     let f = new_film()
+    let skin = spatial_skin(pixels, width, height)
     let at: u64 = 0
+    let i: u64 = 0
     while at + 4 <= pixels.len() {
-        let (r, g, b) = develop(pixels[at], pixels[at + 1], pixels[at + 2], f)
+        let (r, g, b) = develop_with_skin(pixels[at], pixels[at + 1], pixels[at + 2], f, skin[i])
         pixels[at] = r
         pixels[at + 1] = g
         pixels[at + 2] = b
         at += 4
+        i += 1
     }
 }

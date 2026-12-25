@@ -10,21 +10,6 @@ Writes PHOTO-aero.jpg next to each photo (or PHOTO-aero.png if it isn't a JPEG).
   -q QUALITY  JPEG quality, 1 to 100 (default 95)
   -f          replace files that already exist
   -h          show this help
-
-  aerochrome lut [-o FILE] [-f]
-                write the same transform as a 65x65x65 .cube LUT
-                (default: Aerochrome.cube), for Photoshop, Affinity Photo,
-                DaVinci Resolve, darktable and other editors
-"""
-
-const LUT_USAGE: str = """
-Usage: aerochrome lut [-o FILE] [-f]
-
-Writes the Aerochrome transform as a 65x65x65 .cube LUT.
-
-  -o FILE     output file (default Aerochrome.cube)
-  -f          replace FILE if it already exists
-  -h          show this help
 """
 
 /// Enough for a 61-megapixel camera.
@@ -87,7 +72,7 @@ pub fn develop_file(bytes: [u8], quality: u32) -> (Vec<u8>, str) fails { image.E
     let caps = image.Caps { max_pixels: MAX_PIXELS }
     let format = image.inspect(bytes, caps)?.format
     let photo = image.decode(bytes, caps)?
-    film.develop_rgba(mut photo.pixels.view_of_mut())
+    film.develop_rgba(mut photo.pixels.view_of_mut(), photo.w.to_u64(), photo.h.to_u64())
     if format != .Jpeg { return (image.png_encode(photo)?, "png") }
     let encoded = image.jpeg_encode(photo, quality)?
     (jpeg_meta.copy_metadata(bytes, encoded.view_of()), "jpg")
@@ -107,53 +92,9 @@ pub fn run_one(photo: str, o: Options) -> Result<str, str> needs { std.sys.Fs } 
     .Ok(move out)
 }
 
-pub struct LutOptions {
-    output: str = "Aerochrome.cube"
-    force: bool = false
-    help: bool = false
-}
-
-pub fn parse_lut_args(args: [str]) -> LutOptions fails { BadArgs } {
-    let o = LutOptions {}
-    let i: u64 = 0
-    while i < args.len() {
-        let arg = args[i].clone()
-        i += 1
-        if arg == "-f" { o.force = true; continue }
-        if arg == "-h" || arg == "--help" { o.help = true; return o }
-        if arg != "-o" { fail .UnknownFlag { flag: move arg } }
-        if i >= args.len() { fail .MissingValue { flag: move arg } }
-        o.output = args[i].clone()
-        i += 1
-    }
-    o
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() > 0 && args[0] == "lut" {
-            let o = parse_lut_args(args[1..args.len()]) catch { e => {
-                let why = match e {
-                    .MissingValue { flag } => "$flag needs a value",
-                    .UnknownFlag { flag } => "unknown option $flag",
-                    _ => "invalid arguments",
-                }
-                std.sys.Stdio.eprintln("aerochrome: $why\n\n$LUT_USAGE")
-                return 2
-            } }
-            if o.help { std.sys.Stdio.eprintln(LUT_USAGE); return 0 }
-            if !o.force && (std.sys.Fs.exists(o.output) ?? true) {
-                std.sys.Stdio.eprintln("aerochrome: ${o.output} already exists (use -f to replace it)")
-                return 1
-            }
-            std.sys.Fs.write(o.output, std.bytes.of_str(aerochrome.film.cube_lut())) catch { _ => {
-                std.sys.Stdio.eprintln("aerochrome: can't write ${o.output}")
-                return 1
-            } }
-            std.sys.Stdio.eprintln("wrote ${o.output}")
-            return 0
-        }
         let o = parse_args(args.view_of()) catch { e => {
             let why = match e {
                 .MissingValue { flag } => "$flag needs a value",
