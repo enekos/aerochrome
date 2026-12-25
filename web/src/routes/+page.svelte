@@ -8,6 +8,10 @@
   import exampleOriginal from '$lib/assets/meadow-original.webp';
   import exampleDeveloped from '$lib/assets/meadow-aerochrome.webp';
 
+  // Link previews need absolute addresses.
+  const SITE = 'https://aerochrome.pages.dev/';
+  const TITLE = 'Aerochrome: infrared film colors for your photos';
+  const DESCRIPTION = 'Turn green leaves pink, like Kodak Aerochrome infrared film. Free, and your photos stay on your device.';
   const REPOSITORY = 'https://github.com/enekos/aerochrome';
   const photos = new PhotoQueue();
   const current = $derived(photos.selected);
@@ -81,9 +85,20 @@
 </script>
 
 <svelte:head>
-  <title>Aerochrome: infrared film colors for your photos</title>
-  <meta property="og:title" content="Aerochrome" />
-  <meta property="og:description" content="Give your photos the pink leaves of Kodak Aerochrome infrared film. Free, and photos stay on your device." />
+  <title>{TITLE}</title>
+  <meta name="description" content={DESCRIPTION} />
+  <link rel="canonical" href={SITE} />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Aerochrome" />
+  <meta property="og:url" content={SITE} />
+  <meta property="og:title" content={TITLE} />
+  <meta property="og:description" content={DESCRIPTION} />
+  <meta property="og:image" content={`${SITE}share.jpg`} />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="A slide of an alpine meadow. The left side is green, and on the right the grass and a large tree are bright pink." />
+  <meta name="twitter:card" content="summary_large_image" />
 </svelte:head>
 
 <svelte:window

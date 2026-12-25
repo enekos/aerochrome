@@ -30,6 +30,9 @@ the film transform changes.
 Downloads are re-encoded by the browser, so they carry no EXIF data. HEIC input
 needs a browser that can decode it (Safari).
 
+`static/share.jpg` (1200 × 630) is the picture shown when the site is shared. Its
+address is absolute, so change `SITE` in `+page.svelte` if the domain changes.
+
 The page background (`contours.svg`, `grain.png`) is a generated, seamless map
 of an invented landscape. The example photo is [Natur in den Alpen 2025](https://commons.wikimedia.org/wiki/File:Natur_in_den_Alpen_2025.jpg)
 by Chrisi1964 (CC0), converted with the CLI.
