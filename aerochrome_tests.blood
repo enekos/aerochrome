@@ -1,19 +1,79 @@
 namespace aerochrome.tests
 
 fn one(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
-    aerochrome.film.develop(r, g, b, aerochrome.film.leaf_curve().view_of())
+    aerochrome.film.develop(r, g, b, aerochrome.film.new_film())
 }
 
-test "leaves turn red" {
+test "leaves turn magenta: infrared plus green light" {
     let (r, g, b) = one(70, 120, 40)
-    assert r > 120 && g < 60 && b < 90
+    // Infrared prints as red and visible green as blue; the little visible
+    // red in a leaf prints as green, so pink needs blue above green.
+    assert r > 150 && b > g && b > 90 && g < 110
 }
 
-test "skin, sky and gray keep their color" {
-    assert one(224, 172, 140) == (224, 172, 140)
-    assert one(90, 140, 220) == (90, 140, 220)
-    assert one(128, 128, 128) == (128, 128, 128)
+test "conifers stay darker than broadleaf" {
+    let (r1, _, _) = one(60, 100, 35)
+    let (r2, _, _) = one(120, 190, 80)
+    assert r1 < r2 && r1 > 40
+}
+
+test "blue sky becomes deep blue, not cyan" {
+    let (r, g, b) = one(90, 140, 220)
+    // The yellow filter absorbs blue light, so the sky darkens. The sky
+    // heuristic keeps blue well above green instead of producing turquoise.
+    assert b > r && b > g + 50 && b < 220
+}
+
+test "warm and broadleaf foliage get different film colors" {
+    let (_, _, warm_b) = one(140, 160, 50)
+    let (_, _, pink_b) = one(50, 140, 70)
+    assert warm_b < pink_b
+}
+
+test "blue-green foliage keeps its magenta dye density" {
+    let (r, g, b) = one(98, 162, 132)
+    assert r > 230 && g < 70 && b > 190 && b < 225
+}
+
+test "deep neutral shadows retain detail" {
+    let (r, g, b) = one(30, 30, 30)
+    assert r > 22 && r < 35 && r == g && g == b
+}
+
+test "olive vegetation enters the infrared response" {
+    let (r, g, _) = one(130, 140, 50)
+    assert r > g + 50
+}
+
+test "tan fur and warm wood stay natural" {
+    let (r, g, b) = one(160, 110, 60)
+    assert r > 150 && g > 100 && b > 50
+    assert r > g && g > b
+}
+
+test "cool cloud shadows pick up a subtle pink tint" {
+    let (r, g, b) = one(220, 225, 235)
+    assert r > g && b > g
+}
+
+test "skin stays natural instead of turning green" {
+    let (r, g, b) = one(160, 100, 80)
+    assert r > 130 && g > 70 && b > 55
+    assert r > g && g > b
+}
+
+test "red objects become yellow" {
+    let (r, g, b) = one(200, 40, 30)
+    // Visible red prints as green, and red paint reflects some infrared.
+    assert g > 150 && g > b && r > b
+}
+
+test "grays and black keep their color" {
+    let (r, g, b) = one(128, 128, 128)
+    assert r == g && g == b && r > 128 && r < 160
     assert one(0, 0, 0) == (0, 0, 0)
+    let (r, g, b) = one(220, 220, 220)
+    assert r == g && g == b && r >= 220
 }
 
 test "alpha is kept" {
@@ -32,6 +92,41 @@ test "arguments" {
     let o = aerochrome.parse_args(["-q", "80", "-o", "out", "a.jpg", "b.jpg"])?
     assert o.quality == 80 && o.photos.len() == 2 && !o.force
     let bad = try { aerochrome.parse_args(["-q", "0", "a.jpg"])?; false } catch { aerochrome.BadArgs.BadQuality => true, _ => ? }
+    assert bad
+}
+
+fn close(a: f64, b: f64) -> bool { a - b < 0.75 && b - a < 0.75 }
+
+fn check_lut_cell(lines: [str], ri: u64, gi: u64, bi: u64, r: u8, g: u8, b: u8) {
+    // Five header lines; red varies fastest, then green, then blue.
+    let n = aerochrome.film.LUT_SIZE
+    let fields = lines[5 + ri + gi * n + bi * n * n].split(" ")
+    let rr = std.num.parse_f64(fields[0]) ?? -1.0
+    let gg = std.num.parse_f64(fields[1]) ?? -1.0
+    let bb = std.num.parse_f64(fields[2]) ?? -1.0
+    let (er, eg, eb) = aerochrome.film.develop(r, g, b, aerochrome.film.new_film())
+    assert close(rr * 255.0, er.to_f32().to_f64())
+    assert close(gg * 255.0, eg.to_f32().to_f64())
+    assert close(bb * 255.0, eb.to_f32().to_f64())
+}
+
+test "LUT export matches the film transform" {
+    let n = aerochrome.film.LUT_SIZE
+    let lines = aerochrome.film.cube_lut().lines()
+    assert lines.len() == 5 + n * n * n
+    assert lines[0] == "TITLE \"Aerochrome\""
+    assert lines[2] == "LUT_3D_SIZE 65"
+    check_lut_cell(lines.view_of(), 0, 0, 0, 0, 0, 0)
+    check_lut_cell(lines.view_of(), n - 1, 0, 0, 255, 0, 0)
+    check_lut_cell(lines.view_of(), 0, n - 1, 0, 0, 255, 0)
+    check_lut_cell(lines.view_of(), 0, 0, n - 1, 0, 0, 255)
+    check_lut_cell(lines.view_of(), 32, 32, 32, 128, 128, 128)
+}
+
+test "LUT arguments" {
+    let o = aerochrome.parse_lut_args(["-o", "film.cube", "-f"])?
+    assert o.output == "film.cube" && o.force && !o.help
+    let bad = try { aerochrome.parse_lut_args(["photo.jpg"])?; false } catch { aerochrome.BadArgs.UnknownFlag { .. } => true, _ => ? }
     assert bad
 }
 

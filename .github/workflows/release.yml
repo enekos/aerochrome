@@ -1,0 +1,67 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            bloodAsset: blood-0.0.23-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            platform: linux-arm64
+            bloodAsset: blood-0.0.23-linux-arm64.tar.gz
+          - os: macos-15
+            platform: macos-arm64
+            bloodAsset: blood-0.0.23-macos-arm64.tar.gz
+          - os: windows-latest
+            platform: windows-x86_64
+            bloodAsset: blood-0.0.23-windows-x86_64.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.23 (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fL "https://github.com/anomalyco/blood/releases/download/v0.0.23/${{ matrix.bloodAsset }}" -o "$RUNNER_TEMP/blood.tar.gz"
+          mkdir -p "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$RUNNER_TEMP/blood"
+          test -x "$RUNNER_TEMP/blood/blood"
+          echo "BLOOD=$RUNNER_TEMP/blood/blood" >> "$GITHUB_ENV"
+
+      - name: Install Blood 0.0.23 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.23/${{ matrix.bloodAsset }}" -OutFile "$env:RUNNER_TEMP\blood.zip"
+          Expand-Archive -Path "$env:RUNNER_TEMP\blood.zip" -DestinationPath "$env:RUNNER_TEMP\blood"
+          if (-not (Test-Path "$env:RUNNER_TEMP\blood\blood.exe")) { throw 'Blood executable missing from release archive' }
+          "BLOOD=$env:RUNNER_TEMP\blood\blood.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Test and package (Linux and macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./scripts/package.sh
+
+      - name: Test and package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package.ps1
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/aerochrome-*
+            dist/Aerochrome*

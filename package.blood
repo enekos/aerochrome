@@ -1,4 +1,4 @@
-/// Turns photos into the Kodak Aerochrome look: green foliage becomes crimson.
+/// Turns photos into the Kodak Aerochrome look: green foliage becomes pink and magenta.
 Package {
     name: "aerochrome"
     entry: "aerochrome.main"
