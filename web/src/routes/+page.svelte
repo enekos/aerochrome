@@ -1,223 +1,245 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
-  import {
-    Badge, Button, Card, Dropzone, Notice, Page, Progress, Slider, Tile, errorMessage, toast
-  } from '@enekos/osagai';
-  import { convertFile, type ConversionResult } from '$lib/converter';
-  import { ACCEPT, formatBytes, isSupported, outputName } from '$lib/formats';
+  import { onDestroy } from 'svelte';
+  import { Button, toast } from '@enekos/osagai';
+  import { downloadZip } from 'client-zip';
+  import Slide from '$lib/Slide.svelte';
+  import { ACCEPT, formatBytes, isSupported, uniqueNames } from '$lib/formats';
+  import { PhotoQueue } from '$lib/photos.svelte';
+  import exampleOriginal from '$lib/assets/meadow-original.webp';
+  import exampleDeveloped from '$lib/assets/meadow-aerochrome.webp';
 
-  interface JobBase {
-    id: number;
-    file: File;
-    originalUrl: string;
-    position: number;
-  }
+  const REPOSITORY = 'https://github.com/enekos/aerochrome';
+  const photos = new PhotoQueue();
+  const current = $derived(photos.selected);
 
-  type Job = JobBase & (
-    | { status: 'queued' | 'processing' }
-    | { status: 'done'; result: ConversionResult; resultUrl: string; outputName: string }
-    | { status: 'error'; message: string }
-  );
+  let picker = $state<HTMLInputElement>();
+  let dropping = $state(false);
+  let zipping = $state(false);
 
-  const repository = 'https://github.com/enekos/aerochrome';
-  let jobs = $state<Job[]>([]);
-  let running = $state(false);
-  let nextId = 0;
-  let completed = $derived(jobs.filter((job) => job.status === 'done').length);
+  const summary = $derived.by(() => {
+    if (photos.busy) {
+      const position = photos.items.findIndex((photo) => photo.status === 'processing') + 1;
+      return photos.items.length === 1 ? 'Developing your photo' : `Developing ${position} of ${photos.items.length}`;
+    }
+    const failed = photos.items.length - photos.done.length;
+    const ready = photos.done.length === 1 ? '1 photo ready' : `${photos.done.length} photos ready`;
+    return failed > 0 ? `${ready}, ${failed} failed` : ready;
+  });
 
   function addFiles(files: File[]) {
     const supported = files.filter(isSupported);
-    const rejected = files.length - supported.length;
-    if (rejected > 0) {
-      toast.error(`${rejected} file${rejected === 1 ? '' : 's'} skipped. Use JPEG, PNG, WebP, GIF or BMP.`);
+    const skipped = files.length - supported.length;
+    if (skipped > 0) {
+      toast.error(`${skipped === 1 ? '1 file' : `${skipped} files`} skipped. Use JPEG, PNG, WebP, GIF, BMP or HEIC.`);
     }
-    for (const file of supported) {
-      jobs.push({
-        id: nextId++, file, originalUrl: URL.createObjectURL(file),
-        position: 50, status: 'queued'
-      });
-    }
-    if (supported.length > 0) void runQueue();
+    photos.add(supported);
   }
 
-  async function revealJob(id: number) {
-    await tick();
-    document.getElementById(`job-${id}`)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+  function pick(event: Event & { currentTarget: HTMLInputElement }) {
+    addFiles([...(event.currentTarget.files ?? [])]);
+    event.currentTarget.value = '';
   }
 
-  async function runQueue() {
-    if (running) return;
-    running = true;
+  function dragOver(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dropping = true;
+  }
+
+  function drop(event: DragEvent) {
+    if (!event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    dropping = false;
+    addFiles([...event.dataTransfer.files]);
+  }
+
+  function paste(event: ClipboardEvent) {
+    const files = [...(event.clipboardData?.files ?? [])];
+    if (files.length > 0) addFiles(files);
+  }
+
+  async function downloadAll() {
+    zipping = true;
     try {
-      let next = jobs.findIndex((job) => job.status === 'queued');
-      while (next !== -1) {
-        const job = jobs[next];
-        if (!job) break;
-        jobs[next] = { ...job, status: 'processing' };
-        try {
-          const result = await convertFile(job.file);
-          const index = jobs.findIndex((candidate) => candidate.id === job.id);
-          if (index !== -1) {
-            jobs[index] = {
-              ...job, status: 'done', result,
-              resultUrl: URL.createObjectURL(result.blob), outputName: outputName(job.file.name)
-            };
-            if (jobs.filter((candidate) => candidate.status === 'done').length === 1) {
-              await revealJob(job.id);
-            }
-          }
-        } catch (error) {
-          const index = jobs.findIndex((candidate) => candidate.id === job.id);
-          if (index !== -1) jobs[index] = { ...job, status: 'error', message: errorMessage(error) };
-        }
-        next = jobs.findIndex((candidate) => candidate.status === 'queued');
-      }
+      const done = photos.done;
+      const names = uniqueNames(done.map((photo) => photo.outputName));
+      const archive = await downloadZip(done.map((photo, i) => ({ name: names[i]!, input: photo.result.blob }))).blob();
+      const url = URL.createObjectURL(archive);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'aerochrome.zip';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      toast.error(error);
     } finally {
-      running = false;
-      const developed = jobs.filter((job) => job.status === 'done').length;
-      const failed = jobs.filter((job) => job.status === 'error').length;
-      if (developed > 0) {
-        toast.ok(failed > 0
-          ? `${developed} developed; ${failed} could not be converted.`
-          : `${developed} photo${developed === 1 ? '' : 's'} developed and ready to download.`);
-      }
+      zipping = false;
     }
   }
 
-  function removeJob(job: Job) {
-    if (job.status === 'processing') return;
-    URL.revokeObjectURL(job.originalUrl);
-    if (job.status === 'done') URL.revokeObjectURL(job.resultUrl);
-    jobs = jobs.filter((candidate) => candidate.id !== job.id);
-  }
-
-  function clearJobs() {
-    if (running) return;
-    for (const job of jobs) {
-      URL.revokeObjectURL(job.originalUrl);
-      if (job.status === 'done') URL.revokeObjectURL(job.resultUrl);
-    }
-    jobs = [];
-  }
-
-  onDestroy(() => {
-    for (const job of jobs) {
-      URL.revokeObjectURL(job.originalUrl);
-      if (job.status === 'done') URL.revokeObjectURL(job.resultUrl);
-    }
-  });
+  onDestroy(() => photos.clear());
 </script>
 
 <svelte:head>
-  <title>Aerochrome — See the invisible</title>
-  <meta property="og:title" content="Aerochrome — See the invisible" />
-  <meta property="og:description" content="Pink forests. Magenta meadows. Deep-blue skies. Develop your photos as infrared film, privately in your browser." />
+  <title>Aerochrome: infrared film colors for your photos</title>
+  <meta property="og:title" content="Aerochrome" />
+  <meta property="og:description" content="Give your photos the pink leaves of Kodak Aerochrome infrared film. Free, and photos stay on your device." />
 </svelte:head>
 
-<Page>
-  <nav class="topbar" aria-label="Main navigation">
-    <a class="brand" href="./" aria-label="Aerochrome home"><span class="brand-mark">A</span> Aerochrome</a>
-    <div class="nav-links">
-      <a href="#how">How it works</a>
-      <a href="#apps">Use it anywhere</a>
-      <Button href={repository} target="_blank" rel="noreferrer">GitHub</Button>
-    </div>
-  </nav>
+<svelte:window
+  ondragover={dragOver}
+  ondragleave={(event) => { if (!event.relatedTarget) dropping = false; }}
+  ondrop={drop}
+  onpaste={paste}
+/>
 
-  <section class="hero" id="convert">
-    <div class="hero-copy">
-      <Badge>Free · Open source · No account</Badge>
-      <h1>See the <span>invisible.</span></h1>
-      <p class="lede">Turn ordinary photos into the pink-and-magenta world of Kodak Aerochrome, directly in your browser.</p>
-      <div class="hero-notes">
-        <span>Full resolution</span><span>EXIF orientation</span><span>Batch conversion</span>
-      </div>
-    </div>
-    <div class="converter">
-      <Card padding="md" tone="accent">
-        <Dropzone
-          title="Drop photos here"
-          hint="or click to choose from your device"
-          accept={ACCEPT}
-          multiple
-          onfiles={addFiles}
-        />
-        <p class="privacy"><strong>Photos never leave your device and are never uploaded to any server.</strong><br />Every pixel is converted locally in your browser.</p>
-      </Card>
-      <ol class="workflow-steps" aria-label="How to convert a photo">
-        <li><span>1</span>Drop photos</li>
-        <li><span>2</span>Compare the look</li>
-        <li><span>3</span>Download</li>
-      </ol>
-      <p class="format-note">JPEG, PNG, WebP, GIF or BMP · Full resolution · Batch conversion</p>
-    </div>
-  </section>
+<input class="sr-only" type="file" accept={ACCEPT} multiple tabindex="-1" aria-hidden="true" bind:this={picker} onchange={pick} />
 
-  {#if jobs.length > 0}
-    <section class="results" aria-live="polite">
-      <div class="section-heading">
-        <div><span class="eyebrow">Your darkroom</span><h2>Developed photos <span class="count">{completed}/{jobs.length}</span></h2></div>
-        <Button onclick={clearJobs} disabled={running}>Clear all</Button>
-      </div>
-      {#each jobs as job (job.id)}
-        <div class="job-card" id={`job-${job.id}`}>
-        <Card padding="md">
-          <div class="job-heading">
-            <div class="job-name"><strong>{job.file.name}</strong><span>{formatBytes(job.file.size)}</span></div>
-            <div class="job-actions">
-              {#if job.status === 'done'}
-                <Button variant="primary" size="sm" icon="download" href={job.resultUrl} download={job.outputName}>Download</Button>
-              {/if}
-              <Button size="sm" label="Remove photo" icon="x" onclick={() => removeJob(job)} disabled={job.status === 'processing'} />
-            </div>
-          </div>
-          {#if job.status === 'queued'}
-            <div class="pending"><Progress value={null} label={`Waiting to convert ${job.file.name}`} /><span>Waiting…</span></div>
-          {:else if job.status === 'processing'}
-            <div class="pending"><Progress value={null} label={`Converting ${job.file.name}`} /><span>Developing infrared layers…</span></div>
-          {:else if job.status === 'done'}
-            <div class="comparison" style={`--split: ${job.position}%`}>
-              <img src={job.resultUrl} alt={`Aerochrome conversion of ${job.file.name}`} />
-              <img class="before" src={job.originalUrl} alt={`Original ${job.file.name}`} />
-              <span class="comparison-label before-label">Before</span>
-              <span class="comparison-label after-label">Aerochrome</span>
-              <span class="divider" aria-hidden="true"></span>
-            </div>
-            <div class="comparison-control">
-              <Slider bind:value={job.position} min={0} max={100} label={`Compare original and Aerochrome for ${job.file.name}`} />
-            </div>
-            <div class="job-footer">
-              <span>{job.result.width} × {job.result.height} · {formatBytes(job.result.blob.size)}</span>
-            </div>
-          {:else if job.status === 'error'}
-            <Notice tone="error" title="Could not convert this photo">{job.message}</Notice>
+<div class="page">
+  <header>
+    <span class="name">Aerochrome</span>
+    <nav aria-label="Main">
+      <a href="#history">History</a>
+      <a href="#other-ways">Lightroom</a>
+      <a href={REPOSITORY}>GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class={['bench', { working: current }]} aria-label="Convert photos">
+      <div class="controls">
+        {#if current}
+          <h1 class="sr-only">Your photos</h1>
+          <p class="summary" role="status">{summary}</p>
+          {#if current.status === 'done'}
+            <Button flat block variant="primary" href={current.resultUrl} download={current.outputName}>Download photo</Button>
+          {:else}
+            <Button flat block variant="primary" disabled loading={current.status === 'processing'}>{current.status === 'processing' ? 'Developing…' : 'Download photo'}</Button>
           {/if}
-        </Card>
-        </div>
-      {/each}
+          {#if photos.items.length > 1}
+            <Button flat block loading={zipping} disabled={photos.busy || photos.done.length === 0} onclick={downloadAll}>Download all as ZIP</Button>
+          {/if}
+          <Button flat block onclick={() => picker?.click()}>Add photos</Button>
+          <div class="minor">
+            <button type="button" onclick={() => photos.remove(current.id)}>Remove this photo</button>
+            {#if photos.items.length > 1}<button type="button" onclick={() => photos.clear()}>Remove all</button>{/if}
+          </div>
+        {:else}
+          <h1>Infrared film colors for your photos</h1>
+          <p class="intro">Kodak Aerochrome was a film that turned green leaves pink. Choose a photo to see it that way.</p>
+          <Button flat block variant="primary" onclick={() => picker?.click()}>Choose photos</Button>
+          <p class="hint pointer-only">You can also drop or paste them here.</p>
+          <p class="hint">Photos stay on your device.</p>
+        {/if}
+      </div>
+
+      <div class="viewer">
+        {#if current}
+          {#key current.id}
+            <Slide
+              title={current.file.name}
+              detail={current.status === 'done'
+                ? `${current.result.width} × ${current.result.height}, ${formatBytes(current.result.blob.size)}`
+                : current.status === 'error' ? 'Not converted' : undefined}
+              original={current.originalUrl}
+              developed={current.status === 'done' ? current.resultUrl : undefined}
+              pending={current.status === 'processing' ? 'developing' : current.status === 'queued' ? 'waiting' : undefined}
+              problem={current.status === 'error' ? problem : undefined}
+            />
+          {/key}
+          {#if photos.items.length > 1}
+            <ul class="strip" aria-label="All photos">
+              {#each photos.items as photo (photo.id)}
+                <li>
+                  <button
+                    type="button" class={['thumb', photo.status]}
+                    aria-current={photo.id === current.id ? 'true' : undefined}
+                    aria-label={photo.status === 'error' ? `${photo.file.name}, not converted` : photo.file.name}
+                    onclick={() => (photos.selectedId = photo.id)}
+                  >
+                    {#if photo.status === 'error'}<span class="failed" aria-hidden="true">!</span>
+                    {:else}<img src={photo.status === 'done' ? photo.resultUrl : photo.originalUrl} alt="" />{/if}
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        {:else}
+          <Slide title="Example: a meadow in the Alps" original={exampleOriginal} developed={exampleDeveloped} />
+        {/if}
+      </div>
     </section>
+
+    <section class="notes" aria-label="About">
+      <div>
+        <h2>How good is it?</h2>
+        <p>Real Aerochrome recorded infrared light, which a normal photo doesn’t contain. This is an estimate based on color. It works best on green summer landscapes in daylight. Green paint can turn pink too, and pale skies can come out uneven.</p>
+      </div>
+      <div>
+        <h2>What do I get?</h2>
+        <p>A new photo at full size. JPEG and HEIC become JPEG, and everything else becomes PNG. The date, camera details and location are left out of the new file. HEIC photos only open in Safari.</p>
+      </div>
+      <div id="other-ways">
+        <h2>Lightroom and terminal</h2>
+        <p>There is a <a href={`${REPOSITORY}#lightroom-classic`}>plug-in for Lightroom Classic</a> and a <a href={`${REPOSITORY}#use-the-cli`}>command for the terminal</a> on macOS, Windows and Linux.</p>
+      </div>
+    </section>
+
+    <section class="history" id="history" aria-labelledby="history-title">
+      <div class="film">
+        <h2 id="history-title">The history of Aerochrome</h2>
+        <p>The film recorded light we can’t see, then printed every color as a different one. Leaves reflect a lot of infrared, so they came out red and pink.</p>
+        <table>
+          <thead><tr><th scope="col">In front of the camera</th><th scope="col">On the film</th></tr></thead>
+          <tbody>
+            <tr><td><i class="infrared"></i>Infrared</td><td><i class="red"></i>Red</td></tr>
+            <tr><td><i class="red"></i>Red</td><td><i class="green"></i>Green</td></tr>
+            <tr><td><i class="green"></i>Green</td><td><i class="blue"></i>Blue</td></tr>
+            <tr><td><i class="blue"></i>Blue</td><td>Blocked by a yellow filter</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <dl>
+        <div>
+          <dt>1942</dt>
+          <dd>Kodak and the US military start work on a film that can find camouflage from the air. Green paint and green leaves look alike to the eye, but paint reflects much less infrared. On this film the leaves turn red and the paint doesn’t.</dd>
+        </div>
+        <div>
+          <dt>After the war</dt>
+          <dd>The film moves on to forestry, mining, archaeology and irrigation surveys. A 35mm version, later sold as Ektachrome Infrared, puts it in ordinary cameras in the 1960s.</dd>
+        </div>
+        <div>
+          <dt>1967</dt>
+          <dd>Karl Ferris photographs the Jimi Hendrix Experience in infrared at Kew Gardens in London. The picture becomes the US cover of <cite>Are You Experienced</cite>.</dd>
+        </div>
+        <div>
+          <dt>2007 to 2009</dt>
+          <dd>Kodak stops making the 35mm film, then announces the end of Aerochrome itself.</dd>
+        </div>
+        <div>
+          <dt>2013</dt>
+          <dd>Richard Mosse shows <cite>The Enclave</cite> at the Venice Biennale, a film about the war in eastern Congo shot on discontinued infrared film.</dd>
+        </div>
+      </dl>
+      <p class="sources">
+        Sources:
+        <a href="https://125px.com/docs/unsorted/kodak/EN_ti2562.pdf">Kodak data sheet</a>,
+        <a href="https://www.discovermagazine.com/kodaks-cold-war-era-pink-saturated-camouflage-detecting-film-5882">Discover</a>,
+        <a href="https://en.wikipedia.org/wiki/Infrared_photography">Wikipedia on infrared photography</a>,
+        <a href="https://en.wikipedia.org/wiki/Karl_Ferris">Karl Ferris</a>,
+        <a href="https://www.photrio.com/forum/threads/aerochrome-is-now-discontinued.57606/">Photrio</a>,
+        <a href="https://trevortweeten.com/The-Enclave/">The Enclave</a>.
+      </p>
+    </section>
+  </main>
+
+  <footer>Free and open source. Not made by or connected to Kodak.</footer>
+</div>
+
+{#if dropping}<div class="drop" aria-hidden="true"><span>Drop to add photos</span></div>{/if}
+
+{#snippet problem()}
+  {#if current?.status === 'error'}
+    <p class="problem-text">{current.message}</p>
   {/if}
-
-  <section class="how" id="how">
-    <div class="section-heading"><div><span class="eyebrow">The look</span><h2>Not a pink filter.</h2></div></div>
-    <div class="feature-grid">
-      <Card title="Infrared, remapped" description="Aerochrome records near-infrared as red, visible red as green, and visible green as blue. Healthy foliage becomes pink, red and magenta." />
-      <Card title="Calibrated on real film" description="Foliage hue, sky response, cloud shadows, skin and slide-film contrast are modeled separately—not applied as one global hue rotation." />
-      <Card title="Private by architecture" description="There is no image server. Files are decoded and developed in a Web Worker on your device, then downloaded directly from memory." />
-    </div>
-  </section>
-
-  <section class="apps" id="apps">
-    <div class="section-heading"><div><span class="eyebrow">One look, every workflow</span><h2>Use it anywhere.</h2></div></div>
-    <div class="app-grid">
-      <Tile title="Lightroom Classic" description="Develop selected photos and import the results with the bundled plug-in." href={`${repository}#lightroom-classic`}>Plug-and-play installer</Tile>
-      <Tile title="People, too" description="Spatial skin context keeps faces luminous, recovers lip color and avoids green skin—without smoothing facial detail." href={`${repository}#how-the-film-simulation-works`}>Portrait-friendly film</Tile>
-      <Tile title="Command line" description="Batch-convert full-resolution photos locally with a single prebuilt binary." href={`${repository}#command-line`}>Linux · macOS · Windows</Tile>
-    </div>
-  </section>
-
-  <footer>
-    <span>Aerochrome is an independent open-source emulation. Kodak is a trademark of its respective owner.</span>
-    <a href={repository}>View source on GitHub</a>
-  </footer>
-</Page>
+{/snippet}
