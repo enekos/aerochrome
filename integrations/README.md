@@ -18,3 +18,11 @@ The plug-in writes results to an `aerochrome` subfolder next to each original
 and imports them into the catalog. Originals are never modified. Reapplying
 replaces only derived `-aero` files. RAW files are skipped because the engine
 accepts JPEG, PNG, WebP, GIF, BMP, QOI and PPM, not RAW.
+
+## Film settings
+
+Choose Classic for the original rendering or start from Scarlet, Magenta
+or Soft. The six sliders match the web editor. Lower the green threshold
+to include more yellow leaves. Raise minimum saturation to protect muted
+colors. Click Apply to use these settings on the selection. The plug-in
+remembers them for next time. Use the engine bundled with this version.

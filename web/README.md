@@ -53,3 +53,15 @@ https://aerochrome.pages.dev/
 build on web changes. For another static host, serve `web/build` directly. Set
 `BASE_PATH` when the app lives below a subpath; no backend or runtime secrets
 are required.
+
+## Film settings
+
+`settings.ts` defines the six controls and four presets. Classic preserves the
+original transform. The hue and saturation thresholds use soft transitions.
+Foliage color and glow are applied before skin and neutral protection. Film
+strength blends the developed pixels with the original at the very end.
+
+`LiveSlide.svelte` renders a small preview while the queue prepares full-size
+downloads. Slider edits cancel old exports and invalidate the ZIP. Each pass
+starts from the original file. The default example still uses the bundled
+photo until someone makes an adjustment.

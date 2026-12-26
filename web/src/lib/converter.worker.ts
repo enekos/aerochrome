@@ -1,5 +1,5 @@
 import { developImage } from './film';
-import type { ConversionResult } from './converter';
+import type { ConversionRequest, ConversionResult } from './converter';
 import { isHeic, outputType } from './formats';
 
 async function decode(file: File): Promise<ImageBitmap> {
@@ -12,18 +12,21 @@ async function decode(file: File): Promise<ImageBitmap> {
   }
 }
 
-self.onmessage = async (event: MessageEvent<File>) => {
-  const file = event.data;
+self.onmessage = async (event: MessageEvent<ConversionRequest>) => {
+  const { file, settings, maxEdge } = event.data;
   try {
     const bitmap = await decode(file);
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const scale = maxEdge ? Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height)) : 1;
+    const canvas = new OffscreenCanvas(
+      Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale))
+    );
     const context = canvas.getContext('2d', { willReadFrequently: true });
     if (!context) throw new Error('Canvas is unavailable in this browser.');
-    context.drawImage(bitmap, 0, 0);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     bitmap.close();
 
     const image = context.getImageData(0, 0, canvas.width, canvas.height);
-    developImage(image.data, image.width, image.height);
+    developImage(image.data, image.width, image.height, settings);
     context.putImageData(image, 0, 0);
     const type = outputType(file.name);
     const blob = type === 'image/jpeg'

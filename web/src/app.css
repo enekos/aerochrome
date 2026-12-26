@@ -39,14 +39,14 @@ nav a:hover, .notes a:hover, .history a:hover { color: var(--o-accent); text-dec
 main { flex: 1; }
 .controls .o-btn.o-primary { border-color: var(--o-accent-2); }
 
-.bench { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: clamp(32px, 5vw, 72px); align-items: center; padding: clamp(28px, 5vh, 56px) 0 clamp(40px, 7vh, 72px); }
+.bench { display: grid; grid-template-columns: 306px minmax(0, 1fr); gap: clamp(32px, 5vw, 72px); align-items: center; padding: clamp(28px, 5vh, 56px) 0 clamp(40px, 7vh, 72px); }
 .bench.working { align-items: start; }
 .viewer { display: grid; min-width: 0; justify-items: center; gap: 22px; }
 .controls { display: grid; gap: 12px; }
 .working .controls { padding-top: 12px; }
 
 h1 { font-size: 38px; font-weight: 500; letter-spacing: -0.022em; line-height: 1.08; text-wrap: balance; }
-.intro { margin: 6px 0 12px; }
+.intro { margin: 2px 0 6px; }
 .hint { color: var(--o-text-2); font-size: 15px; }
 .summary { margin-bottom: 4px; font-size: 22px; font-weight: 500; }
 .page .controls .o-btn:disabled { opacity: 1; border-color: var(--o-border); background: var(--o-surface-3); color: var(--o-text-3); }
@@ -93,7 +93,7 @@ footer { padding: 0 0 28px; color: var(--o-text-2); font-size: 15px; }
 
 @media (max-width: 860px) {
   .bench { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 28px; }
-  .bench.working .viewer { order: -1; }
+  .bench .viewer { order: -1; }
   .working .controls { padding-top: 0; }
   h1 { font-size: 34px; }
   .notes, .history { grid-template-columns: minmax(0, 1fr); }
@@ -101,4 +101,14 @@ footer { padding: 0 0 28px; color: var(--o-text-2); font-size: 15px; }
 @media (max-width: 480px) {
   nav { gap: 16px; font-size: 15px; }
   .history dl div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+@media (max-width: 860px) {
+  .bench:not(.working) { gap: 14px; }
+  .bench:not(.working) .controls { display: contents; }
+  .bench:not(.working) .viewer { order: -1; }
+  .bench:not(.working) h1, .bench:not(.working) .intro { order: -2; }
+  .bench:not(.working) .intro { margin: -4px 0 4px; }
+  .bench:not(.working) h1 { font-size: clamp(24px, 6.4vw, 34px); }
+  .viewer { max-width: 100%; }
 }

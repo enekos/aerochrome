@@ -1,4 +1,8 @@
 local LrApplication = import 'LrApplication'
+local LrBinding = import 'LrBinding'
+local LrFunctionContext = import 'LrFunctionContext'
+local LrPrefs = import 'LrPrefs'
+local LrView = import 'LrView'
 local LrDialogs = import 'LrDialogs'
 local LrFileUtils = import 'LrFileUtils'
 local LrPathUtils = import 'LrPathUtils'
@@ -58,6 +62,57 @@ local function outputPath(source, outputDir)
     return LrPathUtils.child(outputDir, stem .. '-aero.' .. outputExtension)
 end
 
+local function chooseSettings(context)
+    local f = LrView.osFactory()
+    local prefs = LrPrefs.prefsForPlugin()
+    local values = LrBinding.makePropertyTable(context)
+    local defaults = { hue = 0, glow = 0, strength = 100, threshold = 42, saturation = 6, sky = 0 }
+    for key, value in pairs(defaults) do values[key] = prefs[key] or value end
+
+    local function slider(key, title, low, high)
+        return f:row {
+            spacing = f:control_spacing(),
+            f:static_text { title = title, width_in_chars = 20 },
+            f:slider { value = LrView.bind(key), min = low, max = high, integral = true, width = 190 },
+            f:static_text { title = LrView.bind(key), width_in_chars = 5, alignment = 'right' },
+        }
+    end
+    local function look(title, changes)
+        return f:push_button {
+            title = title,
+            action = function()
+                for key, value in pairs(defaults) do values[key] = changes[key] or value end
+            end,
+        }
+    end
+
+    local contents = f:column {
+        bind_to_object = values,
+        spacing = f:control_spacing(),
+        f:row {
+            spacing = f:control_spacing(),
+            look('Classic', {}),
+            look('Scarlet', { hue = -78, glow = 12, sky = 15 }),
+            look('Magenta', { hue = 72, glow = 20, threshold = 36, sky = 30 }),
+            look('Soft', { strength = 70, glow = -12, saturation = 12, sky = -25 }),
+        },
+        slider('hue', 'Red to magenta', -100, 100),
+        slider('glow', 'Foliage glow', -100, 100),
+        slider('strength', 'Film strength', 0, 100),
+        slider('threshold', 'Green threshold', 20, 100),
+        slider('saturation', 'Min. saturation', 0, 65),
+        slider('sky', 'Sky depth', -100, 100),
+        f:static_text { title = 'Lower the threshold to include yellow leaves.' },
+        f:static_text { title = 'Raise minimum saturation to leave muted colors alone.' },
+    }
+    if LrDialogs.presentModalDialog { title = 'Apply Aerochrome', contents = contents, actionVerb = 'Apply' } ~= 'ok' then
+        return nil
+    end
+    for key in pairs(defaults) do prefs[key] = values[key] end
+    return string.format(' --hue %d --glow %d --strength %d --threshold %d --saturation %d --sky %d',
+        values.hue, values.glow, values.strength, values.threshold, values.saturation, values.sky)
+end
+
 LrTasks.startAsyncTask(function()
     local catalog = LrApplication.activeCatalog()
     local photos = catalog:getTargetPhotos()
@@ -81,6 +136,10 @@ LrTasks.startAsyncTask(function()
             return
         end
     end
+
+    local options = LrFunctionContext.callWithContext('aerochromeSettings', chooseSettings)
+    if not options then return end
+    command = command .. options
 
     local converted = {}
     local seen = {}
@@ -118,12 +177,12 @@ LrTasks.startAsyncTask(function()
     if #converted > 0 then
         catalog:withWriteAccessDo('Import Aerochrome photos', function()
             for _, path in ipairs(converted) do
-                catalog:addPhoto(path)
+                if not catalog:findPhotoByPath(path) then catalog:addPhoto(path) end
             end
         end)
     end
 
-    local summary = string.format('%d photo(s) developed and imported.', #converted)
+    local summary = string.format('%d photo(s) converted.', #converted)
     local notes = {}
     if unsupported > 0 then
         notes[#notes + 1] = string.format('%d unsupported (RAW is not supported)', unsupported)

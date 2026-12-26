@@ -2,11 +2,10 @@
   import { onDestroy } from 'svelte';
   import { Button, toast } from '@enekos/osagai';
   import { downloadZip } from 'client-zip';
-  import Slide from '$lib/Slide.svelte';
-  import { ACCEPT, formatBytes, isSupported, uniqueNames } from '$lib/formats';
+  import LiveSlide from '$lib/LiveSlide.svelte';
+  import FilmControls from '$lib/FilmControls.svelte';
+  import { ACCEPT, isSupported, uniqueNames } from '$lib/formats';
   import { PhotoQueue } from '$lib/photos.svelte';
-  import exampleOriginal from '$lib/assets/meadow-original.webp';
-  import exampleDeveloped from '$lib/assets/meadow-aerochrome.webp';
 
   // Link previews need absolute addresses.
   const SITE = 'https://aerochrome.pages.dev/';
@@ -22,7 +21,7 @@
 
   const summary = $derived.by(() => {
     if (photos.busy) {
-      const position = photos.items.findIndex((photo) => photo.status === 'processing') + 1;
+      const position = photos.items.filter((photo) => photo.status === 'done' || photo.status === 'error').length + 1;
       return photos.items.length === 1 ? 'Developing your photo' : `Developing ${position} of ${photos.items.length}`;
     }
     const failed = photos.items.length - photos.done.length;
@@ -126,6 +125,8 @@
         {#if current}
           <h1 class="sr-only">Your photos</h1>
           <p class="summary" role="status">{summary}</p>
+          {#if photos.items.length > 1}<p class="hint">Settings apply to all photos.</p>{/if}
+          {@render controls()}
           {#if current.status === 'done'}
             <Button flat block variant="primary" href={current.resultUrl} download={current.outputName}>Download photo</Button>
           {:else}
@@ -141,7 +142,8 @@
           </div>
         {:else}
           <h1>Infrared film colors for your photos</h1>
-          <p class="intro">Kodak Aerochrome was a film that turned green leaves pink. Choose a photo to see it that way.</p>
+          <p class="intro">Try the classic pink foliage, or shift the leaves toward red or magenta.</p>
+          {@render controls()}
           <Button flat block variant="primary" onclick={() => picker?.click()}>Choose photos</Button>
           <p class="hint pointer-only">You can also drop or paste them here.</p>
           <p class="hint">Photos stay on your device.</p>
@@ -149,19 +151,10 @@
       </div>
 
       <div class="viewer">
+        {#key current?.id}
+          <LiveSlide photo={current} settings={photos.settings} />
+        {/key}
         {#if current}
-          {#key current.id}
-            <Slide
-              title={current.file.name}
-              detail={current.status === 'done'
-                ? `${current.result.width} × ${current.result.height}, ${formatBytes(current.result.blob.size)}`
-                : current.status === 'error' ? 'Not converted' : undefined}
-              original={current.originalUrl}
-              developed={current.status === 'done' ? current.resultUrl : undefined}
-              pending={current.status === 'processing' ? 'developing' : current.status === 'queued' ? 'waiting' : undefined}
-              problem={current.status === 'error' ? problem : undefined}
-            />
-          {/key}
           {#if photos.items.length > 1}
             <ul class="strip" aria-label="All photos">
               {#each photos.items as photo (photo.id)}
@@ -179,8 +172,6 @@
               {/each}
             </ul>
           {/if}
-        {:else}
-          <Slide title="Example: a meadow in the Alps" original={exampleOriginal} developed={exampleDeveloped} />
         {/if}
       </div>
     </section>
@@ -253,8 +244,6 @@
 
 {#if dropping}<div class="drop" aria-hidden="true"><span>Drop to add photos</span></div>{/if}
 
-{#snippet problem()}
-  {#if current?.status === 'error'}
-    <p class="problem-text">{current.message}</p>
-  {/if}
+{#snippet controls()}
+  <FilmControls settings={photos.settings} onchange={(settings) => photos.adjust(settings)} />
 {/snippet}

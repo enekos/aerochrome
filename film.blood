@@ -26,7 +26,18 @@ const SKIN_SHADOW_LIFT: f32 = 0.50
 const SKIN_WARM: f32 = 0.025
 const ENCODE_STEPS: u64 = 4096
 
+@derive(Copy)
+pub struct Settings {
+    hue: f32 = 0.0
+    glow: f32 = 0.0
+    strength: f32 = 100.0
+    threshold: f32 = 42.0
+    saturation: f32 = 6.0
+    sky: f32 = 0.0
+}
+
 pub struct Film {
+    settings: Settings = Settings {}
     to_linear: Vec<f32> = []
     to_display: Vec<f32> = []
     to_skin_display: Vec<f32> = []
@@ -188,11 +199,13 @@ fn develop_with_skin(r: u8, g: u8, b: u8, f: Film, skin: f32) -> (u8, u8, u8) {
     let gl = f.to_linear[g.to_u64()]
     let bl = f.to_linear[b.to_u64()]
     let c = color_info(r, g, b)
-    let veg = smooth(42.0, 60.0, c.hue) * (1.0 - smooth(155.0, 185.0, c.hue))
-        * smooth(0.06, 0.28, c.sat)
+    let settings = f.settings
+    let min_sat = settings.saturation / 100.0
+    let veg = smooth(settings.threshold, settings.threshold + 18.0, c.hue)
+        * (1.0 - smooth(155.0, 185.0, c.hue)) * smooth(min_sat, min_sat + 0.22, c.sat)
     let pink = smooth(58.0, 125.0, c.hue)
     let gain = NIR_GAIN - CONIFER_NIR_DROP * smooth(125.0, 180.0, c.hue)
-    let x = gl * gain
+    let x = gl * gain * (1.0 + 0.008 * settings.glow)
     let leaf_nir = x / (1.0 + NIR_SHOULDER * x)
     let nir = (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)
         + (leaf_nir - (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)) * veg
@@ -205,6 +218,14 @@ fn develop_with_skin(r: u8, g: u8, b: u8, f: Film, skin: f32) -> (u8, u8, u8) {
     out_r = out_r * (1.0 - sky) + (0.10 * rl + 0.07 * bl) * sky
     out_g = out_g * (1.0 - sky) + (0.30 * rl + 0.25 * gl + 0.10 * bl) * sky
     out_b = out_b * (1.0 - sky) + (0.22 * gl + 0.60 * bl) * sky
+    // Tune foliage before the existing skin and neutral protection.
+    let shift = settings.hue / 100.0 * veg * (1.0 - sky)
+    out_b += if shift < 0.0 { out_b * shift * 0.95 } else { std.num.max(0.0, out_r - out_b) * shift * 0.95 }
+    out_g *= 1.0 - 0.55 * shift.abs()
+    let depth = 1.0 - settings.sky / 100.0 * sky * 0.65
+    out_r *= depth
+    out_g *= depth
+    out_b *= depth
     let cloud = smooth(0.0, 0.10, bl - rl) * smooth(0.20, 0.65, c.luma)
         * (1.0 - smooth(0.06, 0.18, c.sat))
     out_r *= 1.0 + CLOUD_TINT * cloud
@@ -222,9 +243,10 @@ fn develop_with_skin(r: u8, g: u8, b: u8, f: Film, skin: f32) -> (u8, u8, u8) {
     // White fabric and teeth are not clouds. Keep bright neutral detail out
     // of the pink cloud-shadow treatment without flattening colored clothing.
     let neutral = (1.0 - smooth(0.045, 0.06, c.sat)) * smooth(0.25, 0.55, c.luma) * (1.0 - sky)
-    (mix_byte(ro, encode_table(f, rl, false), neutral),
-        mix_byte(go, encode_table(f, gl, false), neutral),
-        mix_byte(bo, encode_table(f, bl, false), neutral))
+    let amount = settings.strength / 100.0
+    (mix_byte(r, mix_byte(ro, encode_table(f, rl, false), neutral), amount),
+        mix_byte(g, mix_byte(go, encode_table(f, gl, false), neutral), amount),
+        mix_byte(b, mix_byte(bo, encode_table(f, bl, false), neutral), amount))
 }
 
 pub fn develop(r: u8, g: u8, b: u8, f: Film) -> (u8, u8, u8) {
@@ -234,7 +256,13 @@ pub fn develop(r: u8, g: u8, b: u8, f: Film) -> (u8, u8, u8) {
 /// Develop packed RGBA pixels in place. Alpha and all facial texture remain
 /// untouched; only color and tone change.
 pub fn develop_rgba(mut pixels: [u8], width: u64, height: u64) {
+    develop_adjusted(mut pixels, width, height, Settings {})
+}
+
+pub fn develop_adjusted(mut pixels: [u8], width: u64, height: u64, settings: Settings) {
+    if settings.strength == 0.0 { return }
     let f = new_film()
+    f.settings = settings
     let skin = spatial_skin(pixels, width, height)
     let at: u64 = 0
     let i: u64 = 0

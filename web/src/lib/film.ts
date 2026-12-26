@@ -1,3 +1,5 @@
+import { classic, type Settings } from './settings';
+
 const NIR_GAIN = 3.7;
 const CONIFER_NIR_DROP = 0.75;
 const NIR_SHOULDER = 0.3;
@@ -143,13 +145,15 @@ function spatialSkin(pixels: Uint8ClampedArray, width: number, height: number): 
   return seeds;
 }
 
-function developWithSkin(r: number, g: number, b: number, skinAmount = -1): RGB {
+function developWithSkin(r: number, g: number, b: number, settings: Settings, skinAmount = -1): RGB {
   const rl = TO_LINEAR[r]!, gl = TO_LINEAR[g]!, bl = TO_LINEAR[b]!;
   const c = colorInfo(r, g, b);
-  const veg = smooth(42, 60, c.hue) * (1 - smooth(155, 185, c.hue)) * smooth(0.06, 0.28, c.sat);
+  const minSat = settings.saturation / 100;
+  const veg = smooth(settings.threshold, settings.threshold + 18, c.hue)
+    * (1 - smooth(155, 185, c.hue)) * smooth(minSat, minSat + 0.22, c.sat);
   const pink = smooth(58, 125, c.hue);
   const gain = NIR_GAIN - CONIFER_NIR_DROP * smooth(125, 180, c.hue);
-  const x = gl * gain;
+  const x = gl * gain * (1 + 0.008 * settings.glow);
   const leafNir = x / (1 + NIR_SHOULDER * x);
   const baseNir = NIR_FROM_RED * rl + NIR_FROM_GREEN * gl;
   const sky = smooth(0.02, 0.20, bl - Math.max(rl, gl));
@@ -162,6 +166,15 @@ function developWithSkin(r: number, g: number, b: number, skinAmount = -1): RGB 
   outR = outR * (1 - sky) + (0.10 * rl + 0.07 * bl) * sky;
   outG = outG * (1 - sky) + (0.30 * rl + 0.25 * gl + 0.10 * bl) * sky;
   outB = outB * (1 - sky) + (0.22 * gl + 0.60 * bl) * sky;
+  // Shift only the simulated leaf dyes. Apply this before the skin and
+  // neutral blends so a portrait in front of trees keeps its protection.
+  const shift = settings.hue / 100 * veg * (1 - sky);
+  outB += shift < 0 ? outB * shift * 0.95 : Math.max(0, outR - outB) * shift * 0.95;
+  outG *= 1 - 0.55 * Math.abs(shift);
+  const depth = 1 - settings.sky / 100 * sky * 0.65;
+  outR *= depth;
+  outG *= depth;
+  outB *= depth;
   const cloud = smooth(0, 0.10, bl - rl) * smooth(0.20, 0.65, c.luma) * (1 - smooth(0.06, 0.18, c.sat));
   outR *= 1 + CLOUD_TINT * cloud;
   outG *= 1 - 0.35 * CLOUD_TINT * cloud;
@@ -176,23 +189,29 @@ function developWithSkin(r: number, g: number, b: number, skinAmount = -1): RGB 
   const go = Math.round(encode(outG, TO_DISPLAY) * (1 - skin) + encode(sg, TO_SKIN_DISPLAY) * skin);
   const bo = Math.round(encode(outB, TO_DISPLAY) * (1 - skin) + encode(sb, TO_SKIN_DISPLAY) * skin);
   const neutral = (1 - smooth(0.045, 0.06, c.sat)) * smooth(0.25, 0.55, c.luma) * (1 - sky);
+  const amount = settings.strength / 100;
   return [
-    Math.round(ro * (1 - neutral) + encode(rl, TO_DISPLAY) * neutral),
-    Math.round(go * (1 - neutral) + encode(gl, TO_DISPLAY) * neutral),
-    Math.round(bo * (1 - neutral) + encode(bl, TO_DISPLAY) * neutral),
+    blend(r, Math.round(ro * (1 - neutral) + encode(rl, TO_DISPLAY) * neutral), amount),
+    blend(g, Math.round(go * (1 - neutral) + encode(gl, TO_DISPLAY) * neutral), amount),
+    blend(b, Math.round(bo * (1 - neutral) + encode(bl, TO_DISPLAY) * neutral), amount),
   ];
 }
 
+function blend(original: number, developed: number, amount: number) {
+  return Math.round(original * (1 - amount) + developed * amount);
+}
+
 /** Develop one isolated pixel, without neighborhood context. */
-export function developPixel(r: number, g: number, b: number): RGB {
-  return developWithSkin(r, g, b);
+export function developPixel(r: number, g: number, b: number, settings: Settings = classic): RGB {
+  return developWithSkin(r, g, b, settings);
 }
 
 /** Exact TypeScript port of film.blood. Alpha and image detail are preserved. */
-export function developImage(data: Uint8ClampedArray, width: number, height: number): void {
+export function developImage(data: Uint8ClampedArray, width: number, height: number, settings: Settings = classic): void {
+  if (settings.strength === 0) return;
   const skin = spatialSkin(data, width, height);
   for (let i = 0, p = 0; i < skin.length; i++, p += 4) {
-    const [r, g, b] = developWithSkin(data[p]!, data[p + 1]!, data[p + 2]!, skin[i]!);
+    const [r, g, b] = developWithSkin(data[p]!, data[p + 1]!, data[p + 2]!, settings, skin[i]!);
     data[p] = r;
     data[p + 1] = g;
     data[p + 2] = b;

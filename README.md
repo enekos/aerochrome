@@ -15,6 +15,13 @@ full-resolution results. Batch conversion is supported. Photos never leave
 the device and are never uploaded to any server: conversion runs in a Web
 Worker. No account, backend or toolchain is needed.
 
+Try **Classic**, **Scarlet**, **Magenta** or **Soft** on the sample or your own
+photos. Move **Red to magenta** left for red foliage and right for magenta.
+**Foliage glow** changes the infrared response. **Film strength** blends with
+the original. Open **Thresholds & sky** to include more yellow leaves, exclude
+muted colors or darken blue skies. Click a value to reset just that control.
+**Reset** restores Classic. Settings apply to every photo in a batch.
+
 Source and deployment instructions: [`web/`](web/README.md).
 
 ## Install
@@ -59,12 +66,20 @@ contains the engine, so no other install is needed. See
 
 ```sh
 aerochrome photo.jpg              # writes photo-aero.jpg
+aerochrome --hue -78 --glow 12 --sky 15 photo.jpg  # Scarlet
+aerochrome --hue 72 --glow 20 --threshold 36 --sky 30 photo.jpg  # Magenta
 aerochrome -o infrared trip/*.JPG # writes to infrared/
 aerochrome -q 90 -f photo.jpg     # choose quality and replace derived file
 ```
 
 | Option | |
 |---|---|
+| `--hue N` | red (−100) to magenta (100), default 0 |
+| `--glow N` | foliage brightness, −100 to 100, default 0 |
+| `--strength N` | film strength, 0 to 100%, default 100 |
+| `--threshold N` | start of the green hue range, 20 to 100°, default 42 |
+| `--saturation N` | minimum foliage saturation, 0 to 65%, default 6 |
+| `--sky N` | blue sky depth, −100 to 100, default 0 |
 | `-o DIR` | write the new photos to `DIR` |
 | `-q QUALITY` | JPEG quality, 1 to 100 (default 95) |
 | `-f` | replace derived files that already exist |

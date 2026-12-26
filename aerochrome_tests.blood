@@ -171,3 +171,27 @@ test "an existing file is not replaced without -f" {
         assert aerochrome.run_one("a.png", o).is_ok()
     }
 }
+
+test "the hue dial changes foliage without changing neutral or skin colors" {
+    let f = aerochrome.film.new_film()
+    let leaf = one(70, 120, 40)
+    let (_, _, blue) = leaf
+    f.settings.hue = -100.0
+    let (_, _, red) = aerochrome.film.develop(70, 120, 40, f)
+    f.settings.hue = 100.0
+    let (_, _, magenta) = aerochrome.film.develop(70, 120, 40, f)
+    assert red < blue && magenta > blue
+    assert aerochrome.film.develop(160, 100, 80, f) == one(160, 100, 80)
+    assert aerochrome.film.develop(128, 128, 128, f) == one(128, 128, 128)
+}
+
+test "all film controls reach the engine, zero strength preserves RGBA" {
+    let o = aerochrome.parse_args(["--hue", "-85", "--glow", "25", "--strength", "0", "--threshold", "60", "--saturation", "24", "--sky", "-35", "a.png"])?
+    assert o.settings.hue == -85.0 && o.settings.glow == 25.0 && o.settings.sky == -35.0
+    assert o.settings.threshold == 60.0 && o.settings.saturation == 24.0
+    let data: Vec<u8> = [60, 110, 30, 78]
+    aerochrome.film.develop_adjusted(mut data.view_of_mut(), 1, 1, o.settings)
+    assert data[0] == 60 && data[1] == 110 && data[2] == 30 && data[3] == 78
+    let bad = try { aerochrome.parse_args(["--threshold", "19", "a.jpg"])?; false } catch { aerochrome.BadArgs.BadSetting { .. } => true, _ => ? }
+    assert bad
+}

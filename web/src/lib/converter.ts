@@ -1,3 +1,11 @@
+import type { Settings } from './settings';
+
+export interface ConversionRequest {
+  file: File;
+  maxEdge?: number;
+  settings: Settings;
+}
+
 export interface ConversionResult {
   blob: Blob;
   width: number;
@@ -8,20 +16,23 @@ type WorkerResponse =
   | { ok: true; result: ConversionResult }
   | { ok: false; message: string };
 
-/** One worker per image keeps peak memory bounded; the page serializes batches. */
-export function convertFile(file: File): Promise<ConversionResult> {
-  const { promise, resolve, reject } = Promise.withResolvers<ConversionResult>();
+export async function convertFile(request: ConversionRequest, signal: AbortSignal): Promise<ConversionResult> {
   const worker = new Worker(new URL('./converter.worker.ts', import.meta.url), { type: 'module' });
-  worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
-    const response = event.data;
+  const { promise, resolve, reject } = Promise.withResolvers<ConversionResult>();
+  const cancel = () => reject(signal.reason);
+  try {
+    signal.throwIfAborted();
+    signal.addEventListener('abort', cancel);
+    worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      const response = event.data;
+      if (response.ok) resolve(response.result);
+      else reject(new Error(response.message));
+    };
+    worker.onerror = (event) => reject(new Error(event.message || 'The image converter stopped unexpectedly.'));
+    worker.postMessage(request);
+    return await promise;
+  } finally {
+    signal.removeEventListener('abort', cancel);
     worker.terminate();
-    if (response.ok) resolve(response.result);
-    else reject(new Error(response.message));
-  };
-  worker.onerror = (event) => {
-    worker.terminate();
-    reject(new Error(event.message || 'The image converter stopped unexpectedly.'));
-  };
-  worker.postMessage(file);
-  return promise;
+  }
 }
