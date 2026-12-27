@@ -2,29 +2,31 @@ namespace aerochrome.film
 
 // Aerochrome's three layers record near infrared, visible red and visible
 // green behind a yellow filter, then print them as red, green and blue.
-// The visible photograph supplies an estimate of those layers. Portraits need
-// spatial context too: lips and shaded skin must not become green fabric.
+// The visible photograph supplies an estimate of those layers. Materials are
+// classified by chromaticity on a bounded map, then refined against the photo.
+// web/src/lib/film.ts is the same transform: change both together.
 
-const NIR_GAIN: f32 = 3.7
-const CONIFER_NIR_DROP: f32 = 0.75
-const NIR_SHOULDER: f32 = 0.30
-const VEG_RED_WARM: f32 = 0.42
-const VEG_RED_PINK: f32 = 0.28
-const VEG_PINK: f32 = 0.20
-const VEG_WARM_BLUE_DROP: f32 = 0.30
-const SKY_NIR_ATTEN: f32 = 0.75
-const SKY_BLUE_LEAK: f32 = 0.03
-const CLOUD_TINT: f32 = 0.28
-const GREEN_TO_BLUE: f32 = 0.85
-const BLUE_LEAK: f32 = 0.15
-const NIR_FROM_RED: f32 = 0.45
-const NIR_FROM_GREEN: f32 = 0.55
-const CONTRAST: f32 = 0.32
-const SHADOW_LIFT: f32 = 0.50
-const SKIN_CONTRAST: f32 = 0.12
-const SKIN_SHADOW_LIFT: f32 = 0.50
-const SKIN_WARM: f32 = 0.025
+// Spectral slope from blue (460 nm) through red (620 nm), extended to 800 nm.
+const NIR_SLOPE: f64 = 0.85
+const NIR_WARM_LIMIT: f64 = 0.35
+const NIR_FLARE: f64 = 0.012
+const LEAF_GAIN: f64 = 4.4
+const LEAF_RED_ABSORPTION: f64 = 0.5
+const LEAF_BLUE: f64 = 0.92
+const LEAF_WARM_LOSS: f64 = 0.45
+const WARM_RED_LOSS: f64 = 0.44
+const CYAN_CROSSTALK: f64 = 0.3
+const GREEN_TO_BLUE: f64 = 0.85
+const CONIFER_DROP: f64 = 0.25
+const NATURAL_WARMTH: f64 = 0.025
+const SATURATION_FLOOR: f64 = 0.06
+const CONTRAST: f64 = 0.26
+const SHADOW_LIFT: f64 = 0.32
 const ENCODE_STEPS: u64 = 4096
+const MAP_EDGE: u64 = 1024
+const EDGE_TOLERANCE: f64 = 0.0008
+const TERMS: u64 = 4
+const MODEL_SIZE: u64 = 12
 
 @derive(Copy)
 pub struct Settings {
@@ -36,242 +38,332 @@ pub struct Settings {
     sky: f32 = 0.0
 }
 
-pub struct Film {
-    settings: Settings = Settings {}
-    to_linear: Vec<f32> = []
-    to_display: Vec<f32> = []
-    to_skin_display: Vec<f32> = []
+/// Affine models from encoded RGB to vegetation, natural color and NIR exponent.
+struct MaterialMap {
+    width: u64
+    height: u64
+    step: u64
+    models: Vec<f32>
 }
 
-fn smooth(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0)
+fn clamp01(x: f64) -> f64 { x.clamp(0.0, 1.0) }
+
+fn smooth(from: f64, to: f64, x: f64) -> f64 {
+    let t = clamp01((x - from) / (to - from))
     t * t * (3.0 - 2.0 * t)
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
+fn srgb_to_linear(c: f64) -> f64 {
     if c <= 0.04045 { return c / 12.92 }
     ((c + 0.055) / 1.055).pow(2.4)
 }
 
-fn linear_to_srgb(c: f32) -> f32 {
+fn linear_to_srgb(c: f64) -> f64 {
     if c <= 0.0031308 { return 12.92 * c }
     1.055 * c.pow(1.0 / 2.4) - 0.055
 }
 
-fn tone(x: f32, amount: f32, lift: f32) -> f32 {
-    let lifted = x + lift * x * (1.0 - x) * (1.0 - x)
+fn tone(x: f64) -> f64 {
+    let lifted = x + SHADOW_LIFT * x * (1.0 - x) * (1.0 - x)
     let d = 2.0 * lifted - 1.0
-    (lifted + amount * (lifted - 0.5) * (1.0 - d * d)).clamp(0.0, 1.0)
+    clamp01(lifted + CONTRAST * (lifted - 0.5) * (1.0 - d * d))
 }
 
-pub fn new_film() -> Film {
-    let f = Film {}
-    for i in 0..256u64 { f.to_linear.push(srgb_to_linear(i.to_f32() / 255.0)) }
-    for i in 0..ENCODE_STEPS + 1 {
-        let linear = i.to_f32() / ENCODE_STEPS.to_f32()
-        let display = linear_to_srgb(linear)
-        f.to_display.push(tone(display, CONTRAST, SHADOW_LIFT))
-        f.to_skin_display.push(tone(display, SKIN_CONTRAST, SKIN_SHADOW_LIFT))
-    }
-    f
+fn encode(table: [f32], linear: f64) -> f64 {
+    let pos = clamp01(linear) * ENCODE_STEPS.to_f64()
+    let i = pos.to_u64()
+    let low = table[i].to_f64()
+    low + (table[i + 1].to_f64() - low) * (pos - i.to_f64())
 }
 
-fn encode_table(f: Film, x: f32, skin: bool) -> u8 {
-    let pos = x.clamp(0.0, 1.0) * ENCODE_STEPS.to_f32()
-    let i = std.num.min(pos.to_u64(), ENCODE_STEPS - 1)
-    let t = pos - i.to_f32()
-    let table = if skin { f.to_skin_display.view_of() } else { f.to_display.view_of() }
-    let v = table[i] * (1.0 - t) + table[i + 1] * t
-    (v * 255.0 + 0.5).to_u8()
-}
-
-fn mix_byte(a: u8, b: u8, t: f32) -> u8 {
-    (a.to_f32() * (1.0 - t) + b.to_f32() * t + 0.5).to_u8()
-}
-
-struct ColorInfo {
-    hue: f32
-    sat: f32
-    luma: f32
-    r: f32
-    g: f32
-    b: f32
-}
-
-fn color_info(r: u8, g: u8, b: u8) -> ColorInfo {
-    let hi = std.num.max(r, std.num.max(g, b)).to_f32()
-    let lo = std.num.min(r, std.num.min(g, b)).to_f32()
-    let span = hi - lo
-    let rf = r.to_f32()
-    let gf = g.to_f32()
-    let bf = b.to_f32()
-    let hue = if span == 0.0 { 0.0 }
-        else if hi == gf { 120.0 + 60.0 * (bf - rf) / span }
-        else if hi == rf { 60.0 * (gf - bf) / span }
-        else { 240.0 + 60.0 * (rf - gf) / span }
-    let wrapped = if hue < 0.0 { hue + 360.0 } else { hue }
-    ColorInfo {
-        hue: wrapped,
-        sat: if hi == 0.0 { 0.0 } else { span / hi },
-        luma: (0.2126 * srgb_to_linear(rf / 255.0) + 0.7152 * srgb_to_linear(gf / 255.0)
-            + 0.0722 * srgb_to_linear(bf / 255.0)),
-        r: rf / 255.0, g: gf / 255.0, b: bf / 255.0,
-    }
-}
-
-/// High-confidence skin only. Red fabric and orange wood do not supply the
-/// neighborhood evidence used to recover lips and difficult skin shadows.
-fn skin_seed(c: ColorInfo) -> f32 {
-    let hue = if c.hue > 300.0 { c.hue - 360.0 } else { c.hue }
-    let warm = smooth(-12.0, 2.0, hue) * (1.0 - smooth(48.0, 60.0, hue))
-        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.68, 0.82, c.sat))
-        * smooth(0.008, 0.035, c.luma) * smooth(-0.045, 0.005, c.r - c.g)
-    // Pale skin under magenta studio light has R >= B > G. This is distinct
-    // from both blue sky and vegetation, so it needs no neighboring warm skin.
-    let cool = smooth(265.0, 285.0, c.hue) * (1.0 - smooth(345.0, 358.0, c.hue))
-        * smooth(0.025, 0.075, c.sat) * (1.0 - smooth(0.35, 0.55, c.sat))
-        * smooth(0.04, 0.12, c.luma) * smooth(-0.015, 0.02, c.r - c.b)
-    std.num.max(warm, cool)
+fn zeros(count: u64) -> Vec<f32> {
+    let values: Vec<f32> = []
+    for _ in 0..count { values.push(0.0) }
+    values
 }
 
 /// Normalized separable box blur, O(n) and independent of the radius.
 fn box_blur(values: [f32], width: u64, height: u64, radius: u64) -> Vec<f32> {
-    let horizontal: Vec<f32> = []
-    for _ in 0..values.len() { horizontal.push(0.0) }
-    let prefix: Vec<f32> = []
-    for _ in 0..std.num.max(width, height) + 1 { prefix.push(0.0) }
+    let horizontal = zeros(values.len())
+    let output = zeros(values.len())
+    let prefix: Vec<f64> = []
+    for _ in 0..width + 1 { prefix.push(0.0) }
     for y in 0..height {
-        prefix[0] = 0.0
-        for x in 0..width { prefix[x + 1] = prefix[x] + values[y * width + x] }
+        let row = y * width
+        for x in 0..width { prefix[x + 1] = prefix[x] + values[row + x].to_f64() }
         for x in 0..width {
             let from = if x > radius { x - radius } else { 0 }
             let to = std.num.min(width, x + radius + 1)
-            horizontal[y * width + x] = (prefix[to] - prefix[from]) / (to - from).to_f32()
+            horizontal[row + x] = ((prefix[to] - prefix[from]) / (to - from).to_f64()).to_f32()
         }
     }
-    let output: Vec<f32> = []
-    for _ in 0..values.len() { output.push(0.0) }
-    for x in 0..width {
-        prefix[0] = 0.0
-        for y in 0..height { prefix[y + 1] = prefix[y] + horizontal[y * width + x] }
-        for y in 0..height {
-            let from = if y > radius { y - radius } else { 0 }
-            let to = std.num.min(height, y + radius + 1)
-            output[y * width + x] = (prefix[to] - prefix[from]) / (to - from).to_f32()
+    let sums: Vec<f64> = []
+    for _ in 0..width { sums.push(0.0) }
+    let from: u64 = 0
+    let to: u64 = 0
+    for y in 0..height {
+        while to < std.num.min(height, y + radius + 1) {
+            for x in 0..width { sums[x] += horizontal[to * width + x].to_f64() }
+            to += 1
         }
+        while from + radius < y {
+            for x in 0..width { sums[x] -= horizontal[from * width + x].to_f64() }
+            from += 1
+        }
+        for x in 0..width { output[y * width + x] = (sums[x] / (to - from).to_f64()).to_f32() }
     }
     output
 }
 
-fn spatial_skin(pixels: [u8], width: u64, height: u64) -> Vec<f32> {
-    let seeds: Vec<f32> = []
-    let at: u64 = 0
-    while at + 4 <= pixels.len() {
-        seeds.push(skin_seed(color_info(pixels[at], pixels[at + 1], pixels[at + 2])))
-        at += 4
+fn blur_product(a: [f32], b: [f32], width: u64, height: u64, radius: u64) -> Vec<f32> {
+    let product: Vec<f32> = []
+    for i in 0..a.len() { product.push((a[i].to_f64() * b[i].to_f64()).to_f32()) }
+    box_blur(product.view_of(), width, height, radius)
+}
+
+/// How steeply reflectance keeps rising (above 1) or falling (below 1) into the infrared.
+fn nir_exponent(red: f64, blue: f64) -> f64 {
+    let slope = NIR_SLOPE * ((red + NIR_FLARE) / (blue + NIR_FLARE)).ln()
+    if slope <= 0.0 { return slope.exp() }
+    1.0 + NIR_WARM_LIMIT * (1.0 - (0.0 - slope / NIR_WARM_LIMIT).exp())
+}
+
+/// Average one color channel over each map cell.
+fn shrink(pixels: [u8], width: u64, height: u64, step: u64, channel: u64) -> Vec<f32> {
+    let plane: Vec<f32> = []
+    let top: u64 = 0
+    while top < height {
+        let left: u64 = 0
+        while left < width {
+            let sum: u64 = 0
+            let count: u64 = 0
+            for y in top..std.num.min(height, top + step) {
+                for x in left..std.num.min(width, left + step) {
+                    sum += pixels[(y * width + x) * 4 + channel].to_u64()
+                    count += 255
+                }
+            }
+            plane.push((sum.to_f64() / count.to_f64()).to_f32())
+            left += step
+        }
+        top += step
     }
-    let short = std.num.min(width, height)
-    let support = box_blur(seeds.view_of(), width, height, std.num.max(2, short * 18 / 1000))
-    let lip_support = box_blur(seeds.view_of(), width, height, std.num.max(6, short * 90 / 1000))
-    let i: u64 = 0
-    let p: u64 = 0
-    while p + 4 <= pixels.len() {
-        let c = color_info(pixels[p], pixels[p + 1], pixels[p + 2])
-        let hue = if c.hue > 300.0 { c.hue - 360.0 } else { c.hue }
-        let broad = smooth(-20.0, -8.0, hue) * (1.0 - smooth(52.0, 66.0, hue))
-            * smooth(0.018, 0.05, c.sat) * (1.0 - smooth(0.94, 0.995, c.sat))
-            * smooth(0.008, 0.035, c.luma) * smooth(-0.12, -0.025, c.r - c.g)
-            * smooth(-0.10, 0.02, c.b - c.g)
-        let lip = smooth(-32.0, -12.0, hue) * (1.0 - smooth(2.0, 14.0, hue))
-            * smooth(0.16, 0.38, c.sat) * (1.0 - smooth(0.65, 0.85, c.sat))
-        let contextual = broad * smooth(0.055, 0.32, support[i])
-        let lips = lip * smooth(0.001, 0.04, lip_support[i])
-        seeds[i] = std.num.max(seeds[i], std.num.max(contextual, lips))
-        i += 1
-        p += 4
+    plane
+}
+
+/// Classify each map cell by chromaticity, so a surface and its shadow agree.
+fn classify(red: [f32], green: [f32], blue: [f32], width: u64, height: u64, settings: Settings) -> Vec<Vec<f32>> {
+    let vegetation: Vec<f32> = []
+    let natural: Vec<f32> = []
+    let exponent: Vec<f32> = []
+    let lips: Vec<f32> = []
+    let min_sat = settings.saturation.to_f64() / 100.0
+    let threshold = settings.threshold.to_f64()
+    for i in 0..red.len() {
+        let r = red[i].to_f64()
+        let g = green[i].to_f64()
+        let b = blue[i].to_f64()
+        let hi = std.num.max(r, std.num.max(g, b))
+        let span = hi - std.num.min(r, std.num.min(g, b))
+        let hue = if span <= 0.0 { 0.0 }
+            else if hi == g { 120.0 + 60.0 * (b - r) / span }
+            else if hi == r { 60.0 * (g - b) / span }
+            else { 240.0 + 60.0 * (r - g) / span }
+        let warm = if hue > 180.0 { hue - 360.0 } else { hue }
+        let sat = span / (hi + SATURATION_FLOOR)
+        vegetation.push((smooth(threshold - 8.0, threshold + 16.0, hue) * (1.0 - smooth(150.0, 180.0, hue))
+            * smooth(min_sat, min_sat + 0.2, sat) * (1.0 - CONIFER_DROP * smooth(125.0, 165.0, hue))
+            * (1.0 - smooth(0.5, 0.82, hi - span))).to_f32())
+        natural.push((smooth(-85.0, -50.0, warm) * (1.0 - smooth(40.0, 56.0, warm))
+            * (1.0 - smooth(0.54, 0.84, sat))).to_f32())
+        lips.push((smooth(-36.0, -14.0, warm) * (1.0 - smooth(4.0, 16.0, warm))
+            * (1.0 - smooth(0.74, 0.9, sat))).to_f32())
+        exponent.push(nir_exponent(srgb_to_linear(r), srgb_to_linear(b)).to_f32())
     }
-    seeds
+    let radius = std.num.max(3, (std.num.min(width, height).to_f64() * 0.06 + 0.5).to_u64())
+    let support = box_blur(natural.view_of(), width, height, radius)
+    for i in 0..natural.len() {
+        let lip = (lips[i].to_f64() * smooth(0.25, 0.65, support[i].to_f64())).to_f32()
+        natural[i] = std.num.max(natural[i], lip)
+    }
+    let materials: Vec<Vec<f32>> = []
+    materials.push(move vegetation)
+    materials.push(move natural)
+    materials.push(move exponent)
+    materials
 }
 
-/// Develop one pixel with nonnegative skin confidence in the range 0 to 1.
-fn develop_with_skin(r: u8, g: u8, b: u8, f: Film, skin: f32) -> (u8, u8, u8) {
-    let rl = f.to_linear[r.to_u64()]
-    let gl = f.to_linear[g.to_u64()]
-    let bl = f.to_linear[b.to_u64()]
-    let c = color_info(r, g, b)
-    let settings = f.settings
-    let min_sat = settings.saturation / 100.0
-    let veg = smooth(settings.threshold, settings.threshold + 18.0, c.hue)
-        * (1.0 - smooth(155.0, 185.0, c.hue)) * smooth(min_sat, min_sat + 0.22, c.sat)
-    let pink = smooth(58.0, 125.0, c.hue)
-    let gain = NIR_GAIN - CONIFER_NIR_DROP * smooth(125.0, 180.0, c.hue)
-    let x = gl * gain * (1.0 + 0.008 * settings.glow)
-    let leaf_nir = x / (1.0 + NIR_SHOULDER * x)
-    let nir = (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)
-        + (leaf_nir - (NIR_FROM_RED * rl + NIR_FROM_GREEN * gl)) * veg
-    let sky = smooth(0.02, 0.20, bl - std.num.max(rl, gl))
-    nir *= 1.0 - SKY_NIR_ATTEN * sky
-    let out_r = nir
-    let out_g = rl * (1.0 - (VEG_RED_WARM + VEG_RED_PINK * pink) * veg)
-    let out_b = GREEN_TO_BLUE * gl + BLUE_LEAK * bl + SKY_BLUE_LEAK * bl * sky
-        + (VEG_PINK * (1.0 + pink) - VEG_WARM_BLUE_DROP * (1.0 - pink)) * gl * veg
-    out_r = out_r * (1.0 - sky) + (0.10 * rl + 0.07 * bl) * sky
-    out_g = out_g * (1.0 - sky) + (0.30 * rl + 0.25 * gl + 0.10 * bl) * sky
-    out_b = out_b * (1.0 - sky) + (0.22 * gl + 0.60 * bl) * sky
-    // Tune foliage before the existing skin and neutral protection.
-    let shift = settings.hue / 100.0 * veg * (1.0 - sky)
-    out_b += if shift < 0.0 { out_b * shift * 0.95 } else { std.num.max(0.0, out_r - out_b) * shift * 0.95 }
-    out_g *= 1.0 - 0.55 * shift.abs()
-    let depth = 1.0 - settings.sky / 100.0 * sky * 0.65
-    out_r *= depth
-    out_g *= depth
-    out_b *= depth
-    let cloud = smooth(0.0, 0.10, bl - rl) * smooth(0.20, 0.65, c.luma)
-        * (1.0 - smooth(0.06, 0.18, c.sat))
-    out_r *= 1.0 + CLOUD_TINT * cloud
-    out_g *= 1.0 - 0.35 * CLOUD_TINT * cloud
-    out_b *= 1.0 + 0.50 * CLOUD_TINT * cloud
-
-    let olive = smooth(30.0, 42.0, c.hue) * (1.0 - smooth(58.0, 72.0, c.hue)) * skin
-    let sr = rl * (1.0 + SKIN_WARM * 0.4 + 0.25 * olive)
-    let sg = gl * (1.0 - SKIN_WARM - 0.12 * olive) + rl * SKIN_WARM
-    let sb = bl * (1.0 - SKIN_WARM + 0.15 * olive) + gl * SKIN_WARM * 0.7 + rl * SKIN_WARM * 0.3
-    let ro = mix_byte(encode_table(f, out_r, false), encode_table(f, sr, true), skin)
-    let go = mix_byte(encode_table(f, out_g, false), encode_table(f, sg, true), skin)
-    let bo = mix_byte(encode_table(f, out_b, false), encode_table(f, sb, true), skin)
-
-    // White fabric and teeth are not clouds. Keep bright neutral detail out
-    // of the pink cloud-shadow treatment without flattening colored clothing.
-    let neutral = (1.0 - smooth(0.045, 0.06, c.sat)) * smooth(0.25, 0.55, c.luma) * (1.0 - sky)
-    let amount = settings.strength / 100.0
-    (mix_byte(r, mix_byte(ro, encode_table(f, rl, false), neutral), amount),
-        mix_byte(g, mix_byte(go, encode_table(f, gl, false), neutral), amount),
-        mix_byte(b, mix_byte(bo, encode_table(f, bl, false), neutral), amount))
+/// Color guided filter (He, Sun and Tang). It removes compression blocks and
+/// speckle from the material estimates while keeping them on photo edges. The
+/// models are fitted on a bounded map and evaluated against full-size pixels.
+fn map_materials(pixels: [u8], image_width: u64, image_height: u64, settings: Settings) -> MaterialMap {
+    let step = (std.num.max(image_width, image_height) + MAP_EDGE - 1) / MAP_EDGE
+    let width = (image_width + step - 1) / step
+    let height = (image_height + step - 1) / step
+    let count = width * height
+    let r = shrink(pixels, image_width, image_height, step, 0)
+    let g = shrink(pixels, image_width, image_height, step, 1)
+    let b = shrink(pixels, image_width, image_height, step, 2)
+    let radius = std.num.max(1, (std.num.max(width, height).to_f64() * 0.005 + 0.5).to_u64())
+    let mr = box_blur(r.view_of(), width, height, radius)
+    let mg = box_blur(g.view_of(), width, height, radius)
+    let mb = box_blur(b.view_of(), width, height, radius)
+    let rr = blur_product(r.view_of(), r.view_of(), width, height, radius)
+    let rg = blur_product(r.view_of(), g.view_of(), width, height, radius)
+    let rb = blur_product(r.view_of(), b.view_of(), width, height, radius)
+    let gg = blur_product(g.view_of(), g.view_of(), width, height, radius)
+    let gb = blur_product(g.view_of(), b.view_of(), width, height, radius)
+    let bb = blur_product(b.view_of(), b.view_of(), width, height, radius)
+    let models = zeros(count * MODEL_SIZE)
+    let materials = classify(r.view_of(), g.view_of(), b.view_of(), width, height, settings)
+    for m in 0..materials.len() {
+        let material = materials[m].view_of()
+        let mean = box_blur(material, width, height, radius)
+        let pr = blur_product(r.view_of(), material, width, height, radius)
+        let pg = blur_product(g.view_of(), material, width, height, radius)
+        let pb = blur_product(b.view_of(), material, width, height, radius)
+        let terms: Vec<Vec<f32>> = []
+        for _ in 0..TERMS { terms.push(zeros(count)) }
+        for i in 0..count {
+            let ir = mr[i].to_f64()
+            let ig = mg[i].to_f64()
+            let ib = mb[i].to_f64()
+            let im = mean[i].to_f64()
+            let a = rr[i].to_f64() - ir * ir + EDGE_TOLERANCE
+            let d = gg[i].to_f64() - ig * ig + EDGE_TOLERANCE
+            let f = bb[i].to_f64() - ib * ib + EDGE_TOLERANCE
+            let v = rg[i].to_f64() - ir * ig
+            let c = rb[i].to_f64() - ir * ib
+            let e = gb[i].to_f64() - ig * ib
+            let x = pr[i].to_f64() - ir * im
+            let y = pg[i].to_f64() - ig * im
+            let z = pb[i].to_f64() - ib * im
+            let ca = d * f - e * e
+            let cb = c * e - v * f
+            let cc = v * e - c * d
+            let det = a * ca + v * cb + c * cc
+            let wr = (ca * x + cb * y + cc * z) / det
+            let wg = (cb * x + (a * f - c * c) * y + (v * c - a * e) * z) / det
+            let wb = (cc * x + (v * c - a * e) * y + (a * d - v * v) * z) / det
+            terms[0][i] = wr.to_f32()
+            terms[1][i] = wg.to_f32()
+            terms[2][i] = wb.to_f32()
+            terms[3][i] = (im - wr * ir - wg * ig - wb * ib).to_f32()
+        }
+        for t in 0..TERMS {
+            let smoothed = box_blur(terms[t].view_of(), width, height, radius)
+            for i in 0..count { models[i * MODEL_SIZE + m * TERMS + t] = smoothed[i] }
+        }
+    }
+    MaterialMap { width: width, height: height, step: step, models: move models }
 }
 
-pub fn develop(r: u8, g: u8, b: u8, f: Film) -> (u8, u8, u8) {
-    develop_with_skin(r, g, b, f, skin_seed(color_info(r, g, b)))
+fn material(model: [f64], at: u64, r: f64, g: f64, b: f64) -> f64 {
+    model[at] * r + model[at + 1] * g + model[at + 2] * b + model[at + 3]
 }
 
-/// Develop packed RGBA pixels in place. Alpha and all facial texture remain
-/// untouched; only color and tone change.
+/// Position of a photo pixel on the map, clamped to the outer cell centers.
+fn map_position(at: u64, step: u64, size: u64) -> f64 {
+    ((at.to_f64() + 0.5) / step.to_f64() - 0.5).clamp(0.0, (size - 1).to_f64())
+}
+
+fn blend(original: u8, developed: f64, amount: f64) -> u8 {
+    let from = original.to_f64()
+    (from + (developed - from) * amount + 0.5).to_u8()
+}
+
+/// Develop one isolated pixel, without neighborhood context.
+pub fn develop(r: u8, g: u8, b: u8, settings: Settings) -> (u8, u8, u8) {
+    let pixel: Vec<u8> = [r, g, b, 255]
+    develop_adjusted(mut pixel.view_of_mut(), 1, 1, settings)
+    (pixel[0], pixel[1], pixel[2])
+}
+
+/// Develop packed RGBA pixels in place. Alpha and image detail are preserved.
 pub fn develop_rgba(mut pixels: [u8], width: u64, height: u64) {
     develop_adjusted(mut pixels, width, height, Settings {})
 }
 
 pub fn develop_adjusted(mut pixels: [u8], width: u64, height: u64, settings: Settings) {
-    if settings.strength == 0.0 { return }
-    let f = new_film()
-    f.settings = settings
-    let skin = spatial_skin(pixels, width, height)
-    let at: u64 = 0
-    let i: u64 = 0
-    while at + 4 <= pixels.len() {
-        let (r, g, b) = develop_with_skin(pixels[at], pixels[at + 1], pixels[at + 2], f, skin[i])
-        pixels[at] = r
-        pixels[at + 1] = g
-        pixels[at + 2] = b
-        at += 4
-        i += 1
+    if settings.strength == 0.0 || width == 0 || height == 0 { return }
+    let map = map_materials(pixels, width, height, settings)
+    let to_linear: Vec<f32> = []
+    for i in 0..256u64 { to_linear.push(srgb_to_linear(i.to_f64() / 255.0).to_f32()) }
+    let to_display: Vec<f32> = []
+    for i in 0..ENCODE_STEPS + 1 {
+        to_display.push((255.0 * tone(linear_to_srgb(i.to_f64() / ENCODE_STEPS.to_f64()))).to_f32())
+    }
+    let last = to_display[ENCODE_STEPS]
+    to_display.push(last)
+    let model: Vec<f64> = []
+    for _ in 0..MODEL_SIZE { model.push(0.0) }
+    let gain = LEAF_GAIN * (1.0 + 0.008 * settings.glow.to_f64())
+    let shift = settings.hue.to_f64() / 100.0
+    let depth = settings.sky.to_f64() / 100.0 * 0.65
+    let amount = settings.strength.to_f64() / 100.0
+    for y in 0..height {
+        let fy = map_position(y, map.step, map.height)
+        let y0 = fy.to_u64()
+        let ty = fy - y0.to_f64()
+        let top = y0 * map.width
+        let bottom = std.num.min(map.height - 1, y0 + 1) * map.width
+        for x in 0..width {
+            let fx = map_position(x, map.step, map.width)
+            let x0 = fx.to_u64()
+            let tx = fx - x0.to_f64()
+            let x1 = std.num.min(map.width - 1, x0 + 1)
+            let w00 = (1.0 - tx) * (1.0 - ty)
+            let w10 = tx * (1.0 - ty)
+            let w01 = (1.0 - tx) * ty
+            let w11 = tx * ty
+            for k in 0..MODEL_SIZE {
+                model[k] = map.models[(top + x0) * MODEL_SIZE + k].to_f64() * w00
+                    + map.models[(top + x1) * MODEL_SIZE + k].to_f64() * w10
+                    + map.models[(bottom + x0) * MODEL_SIZE + k].to_f64() * w01
+                    + map.models[(bottom + x1) * MODEL_SIZE + k].to_f64() * w11
+            }
+            let p = (y * width + x) * 4
+            let r8 = pixels[p]
+            let g8 = pixels[p + 1]
+            let b8 = pixels[p + 2]
+            let re = r8.to_f64() / 255.0
+            let ge = g8.to_f64() / 255.0
+            let be = b8.to_f64() / 255.0
+            let vegetation = clamp01(material(model.view_of(), 0, re, ge, be))
+            let natural = clamp01(material(model.view_of(), 4, re, ge, be))
+            let exponent = material(model.view_of(), 8, re, ge, be).clamp(0.05, 1.0 + NIR_WARM_LIMIT)
+
+            let r = to_linear[r8.to_u64()].to_f64()
+            let g = to_linear[g8.to_u64()].to_f64()
+            let b = to_linear[b8.to_u64()].to_f64()
+            // Infrared exposure. Both curves approach white without clipping.
+            let surface = 1.0 - (1.0 - r).pow(exponent)
+            let leaf = std.num.max(surface, 1.0 - (0.0 - gain * g).exp())
+            let out_r = surface + (leaf - surface) * vegetation
+            // Warm dyes print amber; cyan crosstalk keeps blue water from turning navy.
+            let warmth = std.num.max(0.0, exponent - 1.0) / NIR_WARM_LIMIT
+            let visible = r * (1.0 - WARM_RED_LOSS * warmth * (1.0 - r))
+                + CYAN_CROSSTALK * std.num.max(0.0, std.num.min(g, b) - r)
+            let out_g = visible + (r * (1.0 - LEAF_RED_ABSORPTION) - visible) * vegetation
+            let out_b = GREEN_TO_BLUE * g + (1.0 - GREEN_TO_BLUE) * b
+            // Yellow-green leaves reflect more red, so they print scarlet, not magenta.
+            let leaf_blue = LEAF_BLUE * (g - LEAF_WARM_LOSS * std.num.min(r, g))
+            out_b += (leaf_blue - out_b) * vegetation
+
+            let turn = shift * vegetation
+            out_b += if turn < 0.0 { out_b * turn * 0.95 } else { std.num.max(0.0, out_r - out_b) * turn * 0.6 }
+            out_g *= 1.0 - 0.55 * turn.abs()
+            let dim = 1.0 - depth * (1.0 - smooth(0.35, 0.85, exponent)) * (1.0 - vegetation)
+            out_r *= dim
+            out_g *= dim
+            out_b *= dim
+
+            out_r += (r - out_r) * natural
+            out_g += (g + (r - g) * NATURAL_WARMTH - out_g) * natural
+            out_b += (b + (g - b) * NATURAL_WARMTH - out_b) * natural
+            pixels[p] = blend(r8, encode(to_display.view_of(), out_r), amount)
+            pixels[p + 1] = blend(g8, encode(to_display.view_of(), out_g), amount)
+            pixels[p + 2] = blend(b8, encode(to_display.view_of(), out_b), amount)
+        }
     }
 }

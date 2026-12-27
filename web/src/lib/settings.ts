@@ -4,7 +4,7 @@ export type Settings = Readonly<typeof classic>;
 export const looks = [
   { name: 'Classic', settings: classic },
   { name: 'Scarlet', settings: { ...classic, hue: -78, glow: 12, sky: 15 } },
-  { name: 'Magenta', settings: { ...classic, hue: 72, glow: 20, threshold: 36, sky: 30 } },
+  { name: 'Magenta', settings: { ...classic, hue: 72, glow: 20, threshold: 40, sky: 30 } },
   { name: 'Soft', settings: { ...classic, strength: 70, glow: -12, saturation: 12, sky: -25 } }
 ];
 
