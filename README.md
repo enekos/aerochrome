@@ -17,6 +17,7 @@ Worker. No account, backend or toolchain is needed.
 
 Try **Classic**, **Scarlet**, **Magenta** or **Soft** on the sample or your own
 photos. Move **Red to magenta** left for red foliage and right for magenta.
+**Color pop** sets how vivid the print is.
 **Foliage glow** changes the infrared response. **Film strength** blends with
 the original. Open **Thresholds & sky** to include more yellow leaves, exclude
 muted colors or darken blue skies. Click a value to reset just that control.
@@ -75,6 +76,7 @@ aerochrome -q 90 -f photo.jpg     # choose quality and replace derived file
 | Option | |
 |---|---|
 | `--hue N` | red (−100) to magenta (100), default 0 |
+| `--pop N` | color and local contrast, 0 to 100, default 60 |
 | `--glow N` | foliage brightness, −100 to 100, default 0 |
 | `--strength N` | film strength, 0 to 100%, default 100 |
 | `--threshold N` | start of the green hue range, 20 to 100°, default 42 |
@@ -102,6 +104,11 @@ simulates those layers rather than merely rotating green hues:
 - Materials are classified by color ratio, so a surface and its shadow get the
   same treatment. An edge-aware filter removes compression blocks and noise
   from that classification without blurring the photo or leaving halos.
+- Haze, sky and painted walls can share a leaf's hue. Local texture tells them
+  apart, and green neighbors identify leaves browned by golden light.
+- The print stage works in OKLab, a perceptual color space. **Color pop** raises
+  chroma and edge-aware local contrast without shifting hue, and colors beyond
+  the display lose chroma instead of clipping.
 - Skin, wood, sand and fur keep natural color. Nearby skin supplies context for
   lips. Every material shares one tone curve, so no patch stands out. Neutral
   grays stay neutral.

@@ -14,7 +14,9 @@ const LEAF_GAIN: f64 = 4.4
 const LEAF_RED_ABSORPTION: f64 = 0.5
 const LEAF_BLUE: f64 = 0.92
 const LEAF_WARM_LOSS: f64 = 0.45
-const WARM_RED_LOSS: f64 = 0.44
+const AMBER_FLOOR: f64 = 0.52
+const WARM_BLUE_LOSS: f64 = 0.4
+const VIOLET_BLUE: f64 = 0.9
 const CYAN_CROSSTALK: f64 = 0.3
 const GREEN_TO_BLUE: f64 = 0.85
 const CONIFER_DROP: f64 = 0.25
@@ -26,7 +28,21 @@ const ENCODE_STEPS: u64 = 4096
 const MAP_EDGE: u64 = 1024
 const EDGE_TOLERANCE: f64 = 0.0008
 const TERMS: u64 = 4
-const MODEL_SIZE: u64 = 12
+const MODEL_SIZE: u64 = 14
+const LIGHT_RADIUS: f64 = 0.025
+const LIGHT_TOLERANCE: f64 = 0.012
+const LOCAL_CONTRAST: f64 = 0.6
+const DETAIL_CORE: f64 = 0.03
+const CHROMA_BOOST: f64 = 0.75
+const CHROMA_LIMIT: f64 = 0.34
+const CHROMA_CORE: f64 = 0.012
+const NATURAL_CHROMA: f64 = 0.25
+const DYE_DENSITY: f64 = 0.5
+const LEAF_EXPOSURE: f64 = 0.17
+const TEXTURE_RADIUS: f64 = 0.008
+const GAMUT_STEPS: u64 = 8
+const GAMUT_TOLERANCE: f64 = 0.0008
+const ROOT_STEPS: u64 = 16384
 
 @derive(Copy)
 pub struct Settings {
@@ -36,6 +52,7 @@ pub struct Settings {
     threshold: f32 = 42.0
     saturation: f32 = 6.0
     sky: f32 = 0.0
+    pop: f32 = 60.0
 }
 
 /// Affine models from encoded RGB to vegetation, natural color and NIR exponent.
@@ -44,6 +61,7 @@ struct MaterialMap {
     height: u64
     step: u64
     models: Vec<f32>
+    leaf_gain: f64
 }
 
 fn clamp01(x: f64) -> f64 { x.clamp(0.0, 1.0) }
@@ -67,6 +85,59 @@ fn tone(x: f64) -> f64 {
     let lifted = x + SHADOW_LIFT * x * (1.0 - x) * (1.0 - x)
     let d = 2.0 * lifted - 1.0
     clamp01(lifted + CONTRAST * (lifted - 0.5) * (1.0 - d * d))
+}
+
+fn lightness(r: f64, g: f64, b: f64) -> f64 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+
+/// Linear RGB, and how far it lies outside the display (negative inside).
+fn lab_to_linear(light: f64, a: f64, b: f64) -> (f64, f64, f64, f64) {
+    let l = light + 0.3963377774 * a + 0.2158037573 * b
+    let m = light - 0.1055613458 * a - 0.0638541728 * b
+    let s = light - 0.0894841775 * a - 1.2914855480 * b
+    let l3 = l * l * l
+    let m3 = m * m * m
+    let s3 = s * s * s
+    let red = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3
+    let green = 0.0 - 1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3
+    let blue = 0.0 - 0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3
+    let above = std.num.max(red, std.num.max(green, blue)) - 1.0
+    let below = 0.0 - std.num.min(red, std.num.min(green, blue))
+    (red, green, blue, std.num.max(above, below))
+}
+
+/// Reduce chroma, never hue or lightness, until the display can show the color.
+fn fit_gamut(light: f64, a: f64, b: f64) -> (f64, f64, f64) {
+    let (r, g, bl, outside) = lab_to_linear(light, a, b)
+    if outside <= GAMUT_TOLERANCE { return (r, g, bl) }
+    let (_, _, _, inside) = lab_to_linear(light, 0.0, 0.0)
+    let low: f64 = 0.0
+    let high: f64 = 1.0
+    let high_excess = outside
+    let low_excess = std.num.min(-0.000001, inside)
+    // Regula falsi with the Illinois step: converges in a few evaluations.
+    for _ in 0..GAMUT_STEPS {
+        let middle = (low * high_excess - high * low_excess) / (high_excess - low_excess)
+        let (tr, tg, tb, excess) = lab_to_linear(light, a * middle, b * middle)
+        if excess.abs() <= GAMUT_TOLERANCE { return (tr, tg, tb) }
+        if excess < 0.0 {
+            low = middle
+            low_excess = excess
+            high_excess /= 2.0
+        } else {
+            high = middle
+            high_excess = excess
+            low_excess /= 2.0
+        }
+    }
+    let (fr, fg, fb, _) = lab_to_linear(light, a * low, b * low)
+    (fr, fg, fb)
+}
+
+fn cube_root(table: [f32], x: f64) -> f64 {
+    let pos = clamp01(x) * ROOT_STEPS.to_f64()
+    let i = pos.to_u64()
+    let low = table[i].to_f64()
+    low + (table[i + 1].to_f64() - low) * (pos - i.to_f64())
 }
 
 fn encode(table: [f32], linear: f64) -> f64 {
@@ -151,12 +222,50 @@ fn shrink(pixels: [u8], width: u64, height: u64, step: u64, channel: u64) -> Vec
     plane
 }
 
+/// Separable minimum over a square window.
+fn erode(values: [f32], width: u64, height: u64, radius: u64) -> Vec<f32> {
+    let horizontal = zeros(values.len())
+    let output: Vec<f32> = []
+    for _ in 0..values.len() { output.push(1000000000.0) }
+    for y in 0..height {
+        for x in 0..width {
+            let from = if x > radius { x - radius } else { 0 }
+            let low: f32 = 1000000000.0
+            for i in from..std.num.min(width, x + radius + 1) { low = std.num.min(low, values[y * width + i]) }
+            horizontal[y * width + x] = low
+        }
+    }
+    for y in 0..height {
+        let from = if y > radius { y - radius } else { 0 }
+        for j in from..std.num.min(height, y + radius + 1) {
+            for x in 0..width { output[y * width + x] = std.num.min(output[y * width + x], horizontal[j * width + x]) }
+        }
+    }
+    output
+}
+
+/// Local lightness deviation relative to its mean.
+fn roughness(light: [f32], width: u64, height: u64) -> Vec<f32> {
+    let radius = std.num.max(1, (std.num.max(width, height).to_f64() * TEXTURE_RADIUS + 0.5).to_u64())
+    let mean = box_blur(light, width, height, radius)
+    let output = blur_product(light, light, width, height, radius)
+    for i in 0..light.len() {
+        let m = mean[i].to_f64()
+        output[i] = (std.num.max(0.0, output[i].to_f64() - m * m).sqrt() / (m + 0.05)).to_f32()
+    }
+    // Erode first, or a textured subject would lend a halo to its smooth background.
+    let eroded = erode(output.view_of(), width, height, 2 * radius)
+    box_blur(eroded.view_of(), width, height, radius)
+}
+
 /// Classify each map cell by chromaticity, so a surface and its shadow agree.
-fn classify(red: [f32], green: [f32], blue: [f32], width: u64, height: u64, settings: Settings) -> Vec<Vec<f32>> {
+fn classify(red: [f32], green: [f32], blue: [f32], light: [f32], width: u64, height: u64, settings: Settings) -> Vec<Vec<f32>> {
     let vegetation: Vec<f32> = []
     let natural: Vec<f32> = []
     let exponent: Vec<f32> = []
     let lips: Vec<f32> = []
+    let gold: Vec<f32> = []
+    let texture = roughness(light, width, height)
     let min_sat = settings.saturation.to_f64() / 100.0
     let threshold = settings.threshold.to_f64()
     for i in 0..red.len() {
@@ -171,7 +280,12 @@ fn classify(red: [f32], green: [f32], blue: [f32], width: u64, height: u64, sett
             else { 240.0 + 60.0 * (r - g) / span }
         let warm = if hue > 180.0 { hue - 360.0 } else { hue }
         let sat = span / (hi + SATURATION_FLOOR)
-        vegetation.push((smooth(threshold - 8.0, threshold + 16.0, hue) * (1.0 - smooth(150.0, 180.0, hue))
+        // Haze, sky and painted walls can share a leaf's hue, but not its texture.
+        let certain = std.num.max(smooth(66.0, 88.0, hue) * smooth(0.18, 0.34, sat),
+            smooth(56.0, 72.0, hue) * smooth(0.34, 0.5, sat)) * (1.0 - smooth(145.0, 160.0, hue))
+        let evidence = certain + (1.0 - certain) * smooth(0.025, 0.075, texture[i].to_f64())
+        gold.push((0.85 * smooth(30.0, 42.0, hue) * (1.0 - smooth(70.0, 90.0, hue)) * smooth(0.42, 0.62, sat)).to_f32())
+        vegetation.push((evidence * smooth(threshold - 8.0, threshold + 16.0, hue) * (1.0 - smooth(150.0, 180.0, hue))
             * smooth(min_sat, min_sat + 0.2, sat) * (1.0 - CONIFER_DROP * smooth(125.0, 165.0, hue))
             * (1.0 - smooth(0.5, 0.82, hi - span))).to_f32())
         natural.push((smooth(-85.0, -50.0, warm) * (1.0 - smooth(40.0, 56.0, warm))
@@ -182,9 +296,14 @@ fn classify(red: [f32], green: [f32], blue: [f32], width: u64, height: u64, sett
     }
     let radius = std.num.max(3, (std.num.min(width, height).to_f64() * 0.06 + 0.5).to_u64())
     let support = box_blur(natural.view_of(), width, height, radius)
+    let leaves = box_blur(vegetation.view_of(), width, height, radius)
     for i in 0..natural.len() {
         let lip = (lips[i].to_f64() * smooth(0.25, 0.65, support[i].to_f64())).to_f32()
         natural[i] = std.num.max(natural[i], lip)
+        // Leaves in golden light look brown. Green neighbors identify them.
+        let golden = gold[i].to_f64() * smooth(0.06, 0.4, leaves[i].to_f64())
+        vegetation[i] = std.num.max(vegetation[i], golden.to_f32())
+        natural[i] = (natural[i].to_f64() * (1.0 - golden)).to_f32()
     }
     let materials: Vec<Vec<f32>> = []
     materials.push(move vegetation)
@@ -215,7 +334,9 @@ fn map_materials(pixels: [u8], image_width: u64, image_height: u64, settings: Se
     let gb = blur_product(g.view_of(), b.view_of(), width, height, radius)
     let bb = blur_product(b.view_of(), b.view_of(), width, height, radius)
     let models = zeros(count * MODEL_SIZE)
-    let materials = classify(r.view_of(), g.view_of(), b.view_of(), width, height, settings)
+    let light: Vec<f32> = []
+    for i in 0..count { light.push(lightness(r[i].to_f64(), g[i].to_f64(), b[i].to_f64()).to_f32()) }
+    let materials = classify(r.view_of(), g.view_of(), b.view_of(), light.view_of(), width, height, settings)
     for m in 0..materials.len() {
         let material = materials[m].view_of()
         let mean = box_blur(material, width, height, radius)
@@ -255,7 +376,32 @@ fn map_materials(pixels: [u8], image_width: u64, image_height: u64, settings: Se
             for i in 0..count { models[i * MODEL_SIZE + m * TERMS + t] = smoothed[i] }
         }
     }
-    MaterialMap { width: width, height: height, step: step, models: move models }
+    // A wider lightness filter separates broad light from texture.
+    let light_radius = std.num.max(1, (std.num.max(width, height).to_f64() * LIGHT_RADIUS + 0.5).to_u64())
+    let light_mean = box_blur(light.view_of(), width, height, light_radius)
+    let light_square = blur_product(light.view_of(), light.view_of(), width, height, light_radius)
+    let slope: Vec<f32> = []
+    let offset: Vec<f32> = []
+    for i in 0..count {
+        let m = light_mean[i].to_f64()
+        let variance = std.num.max(0.0, light_square[i].to_f64() - m * m)
+        slope.push((variance / (variance + LIGHT_TOLERANCE)).to_f32())
+        offset.push((m * (1.0 - slope[i].to_f64())).to_f32())
+    }
+    let slopes = box_blur(slope.view_of(), width, height, light_radius)
+    let offsets = box_blur(offset.view_of(), width, height, light_radius)
+    // Expose for the foliage, as a photographer metering infrared film would.
+    let weight = 0.01 * count.to_f64()
+    let exposure = LEAF_EXPOSURE * weight
+    for i in 0..count {
+        models[i * MODEL_SIZE + 12] = slopes[i]
+        models[i * MODEL_SIZE + 13] = offsets[i]
+        let leaf = materials[0][i].to_f64()
+        exposure += srgb_to_linear(g[i].to_f64()) * leaf
+        weight += leaf
+    }
+    let leaf_gain = (LEAF_EXPOSURE * weight / exposure).pow(0.45).clamp(0.85, 1.7)
+    MaterialMap { width: width, height: height, step: step, models: move models, leaf_gain: leaf_gain }
 }
 
 fn material(model: [f64], at: u64, r: f64, g: f64, b: f64) -> f64 {
@@ -289,38 +435,40 @@ pub fn develop_adjusted(mut pixels: [u8], width: u64, height: u64, settings: Set
     let map = map_materials(pixels, width, height, settings)
     let to_linear: Vec<f32> = []
     for i in 0..256u64 { to_linear.push(srgb_to_linear(i.to_f64() / 255.0).to_f32()) }
+    let root: Vec<f32> = []
+    for i in 0..ROOT_STEPS + 2 { root.push((i.to_f64() / ROOT_STEPS.to_f64()).cbrt().to_f32()) }
     let to_display: Vec<f32> = []
     for i in 0..ENCODE_STEPS + 1 {
-        to_display.push((255.0 * tone(linear_to_srgb(i.to_f64() / ENCODE_STEPS.to_f64()))).to_f32())
+        to_display.push((255.0 * linear_to_srgb(i.to_f64() / ENCODE_STEPS.to_f64())).to_f32())
     }
     let last = to_display[ENCODE_STEPS]
     to_display.push(last)
     let model: Vec<f64> = []
     for _ in 0..MODEL_SIZE { model.push(0.0) }
-    let gain = LEAF_GAIN * (1.0 + 0.008 * settings.glow.to_f64())
+    let row: Vec<f64> = []
+    for _ in 0..map.width * MODEL_SIZE { row.push(0.0) }
+    let gain = LEAF_GAIN * map.leaf_gain * (1.0 + 0.008 * settings.glow.to_f64())
     let shift = settings.hue.to_f64() / 100.0
     let depth = settings.sky.to_f64() / 100.0 * 0.65
     let amount = settings.strength.to_f64() / 100.0
+    let pop = settings.pop.to_f64() / 100.0
     for y in 0..height {
         let fy = map_position(y, map.step, map.height)
         let y0 = fy.to_u64()
         let ty = fy - y0.to_f64()
         let top = y0 * map.width
         let bottom = std.num.min(map.height - 1, y0 + 1) * map.width
+        for k in 0..map.width * MODEL_SIZE {
+            row[k] = map.models[top * MODEL_SIZE + k].to_f64() * (1.0 - ty)
+                + map.models[bottom * MODEL_SIZE + k].to_f64() * ty
+        }
         for x in 0..width {
             let fx = map_position(x, map.step, map.width)
             let x0 = fx.to_u64()
             let tx = fx - x0.to_f64()
             let x1 = std.num.min(map.width - 1, x0 + 1)
-            let w00 = (1.0 - tx) * (1.0 - ty)
-            let w10 = tx * (1.0 - ty)
-            let w01 = (1.0 - tx) * ty
-            let w11 = tx * ty
             for k in 0..MODEL_SIZE {
-                model[k] = map.models[(top + x0) * MODEL_SIZE + k].to_f64() * w00
-                    + map.models[(top + x1) * MODEL_SIZE + k].to_f64() * w10
-                    + map.models[(bottom + x0) * MODEL_SIZE + k].to_f64() * w01
-                    + map.models[(bottom + x1) * MODEL_SIZE + k].to_f64() * w11
+                model[k] = row[x0 * MODEL_SIZE + k] * (1.0 - tx) + row[x1 * MODEL_SIZE + k] * tx
             }
             let p = (y * width + x) * 4
             let r8 = pixels[p]
@@ -338,14 +486,20 @@ pub fn develop_adjusted(mut pixels: [u8], width: u64, height: u64, settings: Set
             let b = to_linear[b8.to_u64()].to_f64()
             // Infrared exposure. Both curves approach white without clipping.
             let surface = 1.0 - (1.0 - r).pow(exponent)
-            let leaf = std.num.max(surface, 1.0 - (0.0 - gain * g).exp())
+            let leaf = if vegetation == 0.0 { surface } else {
+                std.num.max(surface, 1.0 - (0.0 - gain * g).exp())
+            }
             let out_r = surface + (leaf - surface) * vegetation
             // Warm dyes print amber; cyan crosstalk keeps blue water from turning navy.
             let warmth = std.num.max(0.0, exponent - 1.0) / NIR_WARM_LIMIT
-            let visible = r * (1.0 - WARM_RED_LOSS * warmth * (1.0 - r))
+            let amber = if warmth == 0.0 { 1.0 } else {
+                std.num.max(AMBER_FLOOR, std.num.min(1.0, (g + NIR_FLARE) / (r + NIR_FLARE)).pow(0.4))
+            }
+            let visible = r * (1.0 - warmth * (1.0 - amber))
                 + CYAN_CROSSTALK * std.num.max(0.0, std.num.min(g, b) - r)
             let out_g = visible + (r * (1.0 - LEAF_RED_ABSORPTION) - visible) * vegetation
-            let out_b = GREEN_TO_BLUE * g + (1.0 - GREEN_TO_BLUE) * b
+            let out_b = (GREEN_TO_BLUE * g + (1.0 - GREEN_TO_BLUE) * b) * (1.0 - WARM_BLUE_LOSS * warmth)
+                + VIOLET_BLUE * std.num.max(0.0, std.num.min(r, b) - g)
             // Yellow-green leaves reflect more red, so they print scarlet, not magenta.
             let leaf_blue = LEAF_BLUE * (g - LEAF_WARM_LOSS * std.num.min(r, g))
             out_b += (leaf_blue - out_b) * vegetation
@@ -361,9 +515,30 @@ pub fn develop_adjusted(mut pixels: [u8], width: u64, height: u64, settings: Set
             out_r += (r - out_r) * natural
             out_g += (g + (r - g) * NATURAL_WARMTH - out_g) * natural
             out_b += (b + (g - b) * NATURAL_WARMTH - out_b) * natural
-            pixels[p] = blend(r8, encode(to_display.view_of(), out_r), amount)
-            pixels[p + 1] = blend(g8, encode(to_display.view_of(), out_g), amount)
-            pixels[p + 2] = blend(b8, encode(to_display.view_of(), out_b), amount)
+
+            // Print in OKLab: lightness and chroma move without shifting the hue.
+            let l = cube_root(root.view_of(), 0.4122214708 * out_r + 0.5363325363 * out_g + 0.0514459929 * out_b)
+            let m = cube_root(root.view_of(), 0.2119034982 * out_r + 0.6806995451 * out_g + 0.1073969566 * out_b)
+            let s = cube_root(root.view_of(), 0.0883024619 * out_r + 0.2817188376 * out_g + 0.6299787005 * out_b)
+            let light = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+            let lab_a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+            let lab_b = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+            let chroma = (lab_a * lab_a + lab_b * lab_b).sqrt()
+            let detail = lightness(re, ge, be) * (1.0 - model[12]) - model[13]
+            let film = 1.0 - (1.0 - NATURAL_CHROMA) * natural
+            let room = std.num.max(0.0, 1.0 - chroma / CHROMA_LIMIT)
+            // Coring leaves grain and compression noise at their original strength.
+            let texture = LOCAL_CONTRAST * pop * detail * (detail * detail / (detail * detail + DETAIL_CORE * DETAIL_CORE))
+                * (1.0 - 0.6 * natural) * 4.0 * light * (1.0 - std.num.min(1.0, light))
+            let density = 1.0 - DYE_DENSITY * pop * film * (1.0 - vegetation) * chroma
+            let printed = tone(clamp01((light + texture) * density))
+            let boost = if light > 0.0 {
+                printed / light * (1.0 + CHROMA_BOOST * pop * film * room * chroma / (chroma + CHROMA_CORE))
+            } else { 0.0 }
+            let (lin_r, lin_g, lin_b) = fit_gamut(printed, lab_a * boost, lab_b * boost)
+            pixels[p] = blend(r8, encode(to_display.view_of(), lin_r), amount)
+            pixels[p + 1] = blend(g8, encode(to_display.view_of(), lin_g), amount)
+            pixels[p + 2] = blend(b8, encode(to_display.view_of(), lin_b), amount)
         }
     }
 }

@@ -8,8 +8,9 @@ const LEAF_GAIN = 4.4;
 const LEAF_RED_ABSORPTION = 0.5;
 const LEAF_BLUE = 0.92;
 const LEAF_WARM_LOSS = 0.45;
-const WARM_RED_LOSS = 0.44;
+const AMBER_FLOOR = 0.52;
 const CYAN_CROSSTALK = 0.3;
+const WARM_BLUE_LOSS = 0.4;
 const GREEN_TO_BLUE = 0.85;
 const CONIFER_DROP = 0.25;
 const NATURAL_WARMTH = 0.025;
@@ -21,6 +22,22 @@ const MAP_EDGE = 1024;
 const EDGE_TOLERANCE = 0.0008;
 const MATERIALS = 3;
 const TERMS = 4;
+const MODEL_SIZE = MATERIALS * TERMS + 2;
+const LIGHT_RADIUS = 0.025;
+const LIGHT_TOLERANCE = 0.012;
+const LOCAL_CONTRAST = 0.6;
+const DETAIL_CORE = 0.03;
+const CHROMA_CORE = 0.012;
+const VIOLET_BLUE = 0.9;
+const CHROMA_BOOST = 0.75;
+const CHROMA_LIMIT = 0.34;
+const NATURAL_CHROMA = 0.25;
+const DYE_DENSITY = 0.5;
+const LEAF_EXPOSURE = 0.17;
+const TEXTURE_RADIUS = 0.008;
+const GAMUT_STEPS = 8;
+const GAMUT_TOLERANCE = 0.0008;
+const ROOT_STEPS = 16384;
 
 export type RGB = [number, number, number];
 
@@ -30,6 +47,7 @@ interface MaterialMap {
   height: number;
   step: number;
   models: Float32Array;
+  leafGain: number;
 }
 
 const TO_LINEAR = new Float32Array(256);
@@ -39,8 +57,11 @@ for (let i = 0; i < 256; i++) {
 }
 
 const TO_DISPLAY = new Float32Array(ENCODE_STEPS + 2);
-for (let i = 0; i <= ENCODE_STEPS; i++) TO_DISPLAY[i] = 255 * tone(linearToSrgb(i / ENCODE_STEPS));
+for (let i = 0; i <= ENCODE_STEPS; i++) TO_DISPLAY[i] = 255 * linearToSrgb(i / ENCODE_STEPS);
 TO_DISPLAY[ENCODE_STEPS + 1] = TO_DISPLAY[ENCODE_STEPS]!;
+
+const ROOT = new Float32Array(ROOT_STEPS + 2);
+for (let i = 0; i < ROOT.length; i++) ROOT[i] = Math.cbrt(i / ROOT_STEPS);
 
 function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x;
@@ -65,10 +86,20 @@ function tone(x: number): number {
   return clamp01(lifted + CONTRAST * (lifted - 0.5) * (1 - d * d));
 }
 
+function lightness(r: number, g: number, b: number): number {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 function encode(linear: number): number {
   const pos = clamp01(linear) * ENCODE_STEPS;
   const i = Math.floor(pos);
   return TO_DISPLAY[i]! + (TO_DISPLAY[i + 1]! - TO_DISPLAY[i]!) * (pos - i);
+}
+
+function cubeRoot(x: number): number {
+  const pos = clamp01(x) * ROOT_STEPS;
+  const i = Math.floor(pos);
+  return ROOT[i]! + (ROOT[i + 1]! - ROOT[i]!) * (pos - i);
 }
 
 function boxBlur(values: Float32Array, width: number, height: number, radius: number): Float32Array {
@@ -126,14 +157,50 @@ function shrink(data: Uint8ClampedArray, width: number, height: number, step: nu
   return planes as [Float32Array, Float32Array, Float32Array];
 }
 
+/** Separable minimum over a square window. */
+function erode(values: Float32Array, width: number, height: number, radius: number): Float32Array {
+  const horizontal = new Float32Array(values.length);
+  const output = new Float32Array(values.length);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let low = 1e9;
+      for (let i = Math.max(0, x - radius); i <= Math.min(width - 1, x + radius); i++) low = Math.min(low, values[y * width + i]!);
+      horizontal[y * width + x] = low;
+    }
+  }
+  output.fill(1e9);
+  for (let y = 0; y < height; y++) {
+    for (let j = Math.max(0, y - radius); j <= Math.min(height - 1, y + radius); j++) {
+      for (let x = 0; x < width; x++) output[y * width + x] = Math.min(output[y * width + x]!, horizontal[j * width + x]!);
+    }
+  }
+  return output;
+}
+
+/** Local lightness deviation relative to its mean. */
+function roughness(light: Float32Array, width: number, height: number): Float32Array {
+  const radius = Math.max(1, Math.round(Math.max(width, height) * TEXTURE_RADIUS));
+  const mean = boxBlur(light, width, height, radius);
+  const square = new Float32Array(light.length);
+  for (let i = 0; i < light.length; i++) square[i] = light[i]! * light[i]!;
+  const output = boxBlur(square, width, height, radius);
+  for (let i = 0; i < light.length; i++) {
+    output[i] = Math.sqrt(Math.max(0, output[i]! - mean[i]! * mean[i]!)) / (mean[i]! + 0.05);
+  }
+  // Erode first, or a textured subject would lend a halo to its smooth background.
+  return boxBlur(erode(output, width, height, 2 * radius), width, height, radius);
+}
+
 /** Classify each map cell by chromaticity, so a surface and its shadow agree. */
-function classify(guide: [Float32Array, Float32Array, Float32Array], width: number, height: number, settings: Settings) {
+function classify(guide: [Float32Array, Float32Array, Float32Array], light: Float32Array, width: number, height: number, settings: Settings) {
   const count = width * height;
   const vegetation = new Float32Array(count);
   const natural = new Float32Array(count);
   const exponent = new Float32Array(count);
   const lips = new Float32Array(count);
+  const gold = new Float32Array(count);
   const minSat = settings.saturation / 100;
+  const texture = roughness(light, width, height);
   for (let i = 0; i < count; i++) {
     const r = guide[0][i]!, g = guide[1][i]!, b = guide[2][i]!;
     const hi = Math.max(r, g, b), span = hi - Math.min(r, g, b);
@@ -148,12 +215,25 @@ function classify(guide: [Float32Array, Float32Array, Float32Array], width: numb
     vegetation[i] = smooth(settings.threshold - 8, settings.threshold + 16, hue) * (1 - smooth(150, 180, hue))
       * smooth(minSat, minSat + 0.2, sat) * (1 - CONIFER_DROP * smooth(125, 165, hue))
       * (1 - smooth(0.5, 0.82, hi - span));
+    // Haze, sky and painted walls can share a leaf's hue, but not its texture.
+    const certain = Math.max(smooth(66, 88, hue) * smooth(0.18, 0.34, sat), smooth(56, 72, hue) * smooth(0.34, 0.5, sat))
+      * (1 - smooth(145, 160, hue));
+    vegetation[i] = vegetation[i]! * (certain + (1 - certain) * smooth(0.025, 0.075, texture[i]!));
     natural[i] = smooth(-85, -50, warm) * (1 - smooth(40, 56, warm)) * (1 - smooth(0.54, 0.84, sat));
     lips[i] = smooth(-36, -14, warm) * (1 - smooth(4, 16, warm)) * (1 - smooth(0.74, 0.9, sat));
+    gold[i] = 0.85 * smooth(30, 42, hue) * (1 - smooth(70, 90, hue)) * smooth(0.42, 0.62, sat);
     exponent[i] = nirExponent(srgbToLinear(r), srgbToLinear(b));
   }
-  const support = boxBlur(natural, width, height, Math.max(3, Math.round(Math.min(width, height) * 0.06)));
+  const reach = Math.max(3, Math.round(Math.min(width, height) * 0.06));
+  const support = boxBlur(natural, width, height, reach);
+  const leaves = boxBlur(vegetation, width, height, reach);
   for (let i = 0; i < count; i++) natural[i] = Math.max(natural[i]!, lips[i]! * smooth(0.25, 0.65, support[i]!));
+  // Leaves in golden light look brown. Green neighbors identify them.
+  for (let i = 0; i < count; i++) {
+    const golden = gold[i]! * smooth(0.06, 0.4, leaves[i]!);
+    vegetation[i] = Math.max(vegetation[i]!, golden);
+    natural[i] = natural[i]! * (1 - golden);
+  }
   return [vegetation, natural, exponent];
 }
 
@@ -178,8 +258,11 @@ function mapMaterials(data: Uint8ClampedArray, imageWidth: number, imageHeight: 
   const mr = blur(r), mg = blur(g), mb = blur(b);
   const rr = blurProduct(r, r), rg = blurProduct(r, g), rb = blurProduct(r, b);
   const gg = blurProduct(g, g), gb = blurProduct(g, b), bb = blurProduct(b, b);
-  const models = new Float32Array(count * MATERIALS * TERMS);
-  classify(guide, width, height, settings).forEach((material, m) => {
+  const models = new Float32Array(count * MODEL_SIZE);
+  const light = new Float32Array(count);
+  for (let i = 0; i < count; i++) light[i] = lightness(r[i]!, g[i]!, b[i]!);
+  const materials = classify(guide, light, width, height, settings);
+  materials.forEach((material, m) => {
     const mean = blur(material);
     const pr = blurProduct(r, material), pg = blurProduct(g, material), pb = blurProduct(b, material);
     const terms = [0, 1, 2, 3].map(() => new Float32Array(count));
@@ -200,35 +283,95 @@ function mapMaterials(data: Uint8ClampedArray, imageWidth: number, imageHeight: 
     }
     terms.forEach((term, t) => {
       const smoothed = blur(term);
-      for (let i = 0; i < count; i++) models[i * MATERIALS * TERMS + m * TERMS + t] = smoothed[i]!;
+      for (let i = 0; i < count; i++) models[i * MODEL_SIZE + m * TERMS + t] = smoothed[i]!;
     });
   });
-  return { width, height, step, models };
+  // A wider lightness filter separates broad light from texture.
+  const lightRadius = Math.max(1, Math.round(Math.max(width, height) * LIGHT_RADIUS));
+  const mean = boxBlur(light, width, height, lightRadius);
+  const square = new Float32Array(count), slope = new Float32Array(count), offset = new Float32Array(count);
+  for (let i = 0; i < count; i++) square[i] = light[i]! * light[i]!;
+  const meanSquare = boxBlur(square, width, height, lightRadius);
+  for (let i = 0; i < count; i++) {
+    const variance = Math.max(0, meanSquare[i]! - mean[i]! * mean[i]!);
+    slope[i] = variance / (variance + LIGHT_TOLERANCE);
+    offset[i] = mean[i]! * (1 - slope[i]!);
+  }
+  const slopes = boxBlur(slope, width, height, lightRadius), offsets = boxBlur(offset, width, height, lightRadius);
+  // Expose for the foliage, as a photographer metering infrared film would.
+  let exposure = LEAF_EXPOSURE * 0.01 * count, weight = 0.01 * count;
+  for (let i = 0; i < count; i++) {
+    models[i * MODEL_SIZE + 12] = slopes[i]!;
+    models[i * MODEL_SIZE + 13] = offsets[i]!;
+    exposure += srgbToLinear(g[i]!) * materials[0]![i]!;
+    weight += materials[0]![i]!;
+  }
+  const leafGain = Math.min(1.7, Math.max(0.85, Math.pow(LEAF_EXPOSURE * weight / exposure, 0.45)));
+  return { width, height, step, models, leafGain };
+}
+
+function labToLinear(light: number, a: number, b: number, out: RGB): number {
+  const l = light + 0.3963377774 * a + 0.2158037573 * b;
+  const m = light - 0.1055613458 * a - 0.0638541728 * b;
+  const s = light - 0.0894841775 * a - 1.2914855480 * b;
+  const l3 = l * l * l, m3 = m * m * m, s3 = s * s * s;
+  const red = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3;
+  const green = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3;
+  const blue = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3;
+  out[0] = red;
+  out[1] = green;
+  out[2] = blue;
+  return Math.max(-red, -green, -blue, red - 1, green - 1, blue - 1);
+}
+
+/** Reduce chroma, never hue or lightness, until the display can show the color. */
+function fitGamut(light: number, a: number, b: number, out: RGB): void {
+  let highExcess = labToLinear(light, a, b, out);
+  if (highExcess <= GAMUT_TOLERANCE) return;
+  let low = 0, high = 1, lowExcess = Math.min(-1e-6, labToLinear(light, 0, 0, out));
+  // Regula falsi with the Illinois step: converges in a few evaluations.
+  for (let i = 0; i < GAMUT_STEPS; i++) {
+    const middle = (low * highExcess - high * lowExcess) / (highExcess - lowExcess);
+    const excess = labToLinear(light, a * middle, b * middle, out);
+    if (Math.abs(excess) <= GAMUT_TOLERANCE) return;
+    if (excess < 0) {
+      low = middle;
+      lowExcess = excess;
+      highExcess /= 2;
+    } else {
+      high = middle;
+      highExcess = excess;
+      lowExcess /= 2;
+    }
+  }
+  labToLinear(light, a * low, b * low, out);
 }
 
 /** TypeScript port of film.blood. Change both together. Alpha and image detail are preserved. */
 export function developImage(data: Uint8ClampedArray, width: number, height: number, settings: Settings = classic): void {
   if (settings.strength === 0) return;
   const map = mapMaterials(data, width, height, settings);
-  const size = MATERIALS * TERMS;
-  const model = new Float32Array(size);
-  const gain = LEAF_GAIN * (1 + 0.008 * settings.glow);
+  const size = MODEL_SIZE;
+  const model = new Float64Array(size);
+  const row = new Float64Array(map.width * size);
+  const rgb: RGB = [0, 0, 0];
+  const gain = LEAF_GAIN * map.leafGain * (1 + 0.008 * settings.glow);
   const shift = settings.hue / 100;
   const depth = settings.sky / 100 * 0.65;
   const amount = settings.strength / 100;
+  const pop = settings.pop / 100;
   for (let y = 0; y < height; y++) {
     const fy = Math.min(map.height - 1, Math.max(0, (y + 0.5) / map.step - 0.5));
     const y0 = Math.floor(fy), ty = fy - y0;
     const top = y0 * map.width, bottom = Math.min(map.height - 1, y0 + 1) * map.width;
+    for (let k = 0; k < row.length; k++) {
+      row[k] = map.models[top * size + k]! * (1 - ty) + map.models[bottom * size + k]! * ty;
+    }
     for (let x = 0; x < width; x++) {
       const fx = Math.min(map.width - 1, Math.max(0, (x + 0.5) / map.step - 0.5));
       const x0 = Math.floor(fx), tx = fx - x0, x1 = Math.min(map.width - 1, x0 + 1);
-      const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-      const p00 = (top + x0) * size, p10 = (top + x1) * size, p01 = (bottom + x0) * size, p11 = (bottom + x1) * size;
-      for (let k = 0; k < size; k++) {
-        model[k] = map.models[p00 + k]! * w00 + map.models[p10 + k]! * w10
-          + map.models[p01 + k]! * w01 + map.models[p11 + k]! * w11;
-      }
+      const left = x0 * size, right = x1 * size;
+      for (let k = 0; k < size; k++) model[k] = row[left + k]! * (1 - tx) + row[right + k]! * tx;
       const p = (y * width + x) * 4;
       const r8 = data[p]!, g8 = data[p + 1]!, b8 = data[p + 2]!;
       const re = r8 / 255, ge = g8 / 255, be = b8 / 255;
@@ -239,15 +382,18 @@ export function developImage(data: Uint8ClampedArray, width: number, height: num
       const r = TO_LINEAR[r8]!, g = TO_LINEAR[g8]!, b = TO_LINEAR[b8]!;
       // Infrared exposure. Both curves approach white without clipping.
       const surface = 1 - Math.pow(1 - r, exponent);
-      const leaf = Math.max(surface, 1 - Math.exp(-gain * g));
+      const leaf = vegetation === 0 ? surface : Math.max(surface, 1 - Math.exp(-gain * g));
       let outR = surface + (leaf - surface) * vegetation;
       // Warm dyes print amber; cyan crosstalk keeps blue water from turning navy.
       const warmth = Math.max(0, exponent - 1) / NIR_WARM_LIMIT;
-      const visible = r * (1 - WARM_RED_LOSS * warmth * (1 - r)) + CYAN_CROSSTALK * Math.max(0, Math.min(g, b) - r);
+      const amber = warmth === 0 ? 1 : Math.max(AMBER_FLOOR, Math.pow(Math.min(1, (g + NIR_FLARE) / (r + NIR_FLARE)), 0.4));
+      const visible = r * (1 - warmth * (1 - amber)) + CYAN_CROSSTALK * Math.max(0, Math.min(g, b) - r);
       let outG = visible + (r * (1 - LEAF_RED_ABSORPTION) - visible) * vegetation;
       let outB = GREEN_TO_BLUE * g + (1 - GREEN_TO_BLUE) * b;
       // Yellow-green leaves reflect more red, so they print scarlet, not magenta.
       const leafBlue = LEAF_BLUE * (g - LEAF_WARM_LOSS * Math.min(r, g));
+      outB *= 1 - WARM_BLUE_LOSS * warmth;
+      outB += VIOLET_BLUE * Math.max(0, Math.min(r, b) - g);
       outB += (leafBlue - outB) * vegetation;
 
       const turn = shift * vegetation;
@@ -261,9 +407,27 @@ export function developImage(data: Uint8ClampedArray, width: number, height: num
       outR += (r - outR) * natural;
       outG += (g + (r - g) * NATURAL_WARMTH - outG) * natural;
       outB += (b + (g - b) * NATURAL_WARMTH - outB) * natural;
-      data[p] = Math.floor(r8 + (encode(outR) - r8) * amount + 0.5);
-      data[p + 1] = Math.floor(g8 + (encode(outG) - g8) * amount + 0.5);
-      data[p + 2] = Math.floor(b8 + (encode(outB) - b8) * amount + 0.5);
+
+      // Print in OKLab: lightness and chroma move without shifting the hue.
+      const l = cubeRoot(0.4122214708 * outR + 0.5363325363 * outG + 0.0514459929 * outB);
+      const m = cubeRoot(0.2119034982 * outR + 0.6806995451 * outG + 0.1073969566 * outB);
+      const s = cubeRoot(0.0883024619 * outR + 0.2817188376 * outG + 0.6299787005 * outB);
+      const light = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+      const labA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+      const labB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+      const chroma = Math.sqrt(labA * labA + labB * labB);
+      const detail = lightness(re, ge, be) * (1 - model[12]!) - model[13]!;
+      const film = 1 - (1 - NATURAL_CHROMA) * natural;
+      const room = Math.max(0, 1 - chroma / CHROMA_LIMIT);
+      // Coring leaves grain and compression noise at their original strength.
+      const texture = LOCAL_CONTRAST * pop * detail * (detail * detail / (detail * detail + DETAIL_CORE * DETAIL_CORE)) * (1 - 0.6 * natural) * 4 * light * (1 - Math.min(1, light));
+      const density = 1 - DYE_DENSITY * pop * film * (1 - vegetation) * chroma;
+      const printed = tone(clamp01((light + texture) * density));
+      const boost = light > 0 ? printed / light * (1 + CHROMA_BOOST * pop * film * room * chroma / (chroma + CHROMA_CORE)) : 0;
+      fitGamut(printed, labA * boost, labB * boost, rgb);
+      data[p] = Math.floor(r8 + (encode(rgb[0]) - r8) * amount + 0.5);
+      data[p + 1] = Math.floor(g8 + (encode(rgb[1]) - g8) * amount + 0.5);
+      data[p + 2] = Math.floor(b8 + (encode(rgb[2]) - b8) * amount + 0.5);
     }
   }
 }
