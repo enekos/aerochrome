@@ -66,7 +66,7 @@ local function chooseSettings(context)
     local f = LrView.osFactory()
     local prefs = LrPrefs.prefsForPlugin()
     local values = LrBinding.makePropertyTable(context)
-    local defaults = { hue = 0, glow = 0, strength = 100, threshold = 42, saturation = 6, sky = 0 }
+    local defaults = { hue = 0, glow = 0, strength = 100, threshold = 42, saturation = 6, sky = 0, pop = 60 }
     for key, value in pairs(defaults) do values[key] = prefs[key] or value end
 
     local function slider(key, title, low, high)
@@ -93,10 +93,11 @@ local function chooseSettings(context)
             spacing = f:control_spacing(),
             look('Classic', {}),
             look('Scarlet', { hue = -78, glow = 12, sky = 15 }),
-            look('Magenta', { hue = 72, glow = 20, threshold = 36, sky = 30 }),
-            look('Soft', { strength = 70, glow = -12, saturation = 12, sky = -25 }),
+            look('Magenta', { hue = 72, glow = 20, threshold = 40, sky = 30 }),
+            look('Soft', { strength = 70, pop = 20, glow = -12, saturation = 12, sky = -25 }),
         },
         slider('hue', 'Red to magenta', -100, 100),
+        slider('pop', 'Color pop', 0, 100),
         slider('glow', 'Foliage glow', -100, 100),
         slider('strength', 'Film strength', 0, 100),
         slider('threshold', 'Green threshold', 20, 100),
@@ -109,8 +110,8 @@ local function chooseSettings(context)
         return nil
     end
     for key in pairs(defaults) do prefs[key] = values[key] end
-    return string.format(' --hue %d --glow %d --strength %d --threshold %d --saturation %d --sky %d',
-        values.hue, values.glow, values.strength, values.threshold, values.saturation, values.sky)
+    return string.format(' --hue %d --glow %d --strength %d --threshold %d --saturation %d --sky %d --pop %d',
+        values.hue, values.glow, values.strength, values.threshold, values.saturation, values.sky, values.pop)
 end
 
 LrTasks.startAsyncTask(function()

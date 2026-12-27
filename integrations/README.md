@@ -22,7 +22,7 @@ accepts JPEG, PNG, WebP, GIF, BMP, QOI and PPM, not RAW.
 ## Film settings
 
 Choose Classic for the original rendering or start from Scarlet, Magenta
-or Soft. The six sliders match the web editor. Lower the green threshold
+or Soft. The seven sliders match the web editor. Lower the green threshold
 to include more yellow leaves. Raise minimum saturation to protect muted
 colors. Click Apply to use these settings on the selection. The plug-in
 remembers them for next time. Use the engine bundled with this version.

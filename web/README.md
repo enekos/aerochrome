@@ -57,7 +57,7 @@ are required.
 
 ## Film settings
 
-`settings.ts` defines the six controls and four presets. The hue and saturation thresholds use soft transitions.
+`settings.ts` defines the seven controls and four presets. The hue and saturation thresholds use soft transitions.
 Foliage color and glow are applied before natural colors are restored. Film
 strength blends the developed pixels with the original at the very end.
 

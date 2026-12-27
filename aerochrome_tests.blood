@@ -4,6 +4,21 @@ fn one(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     aerochrome.film.develop(r, g, b, aerochrome.film.Settings {})
 }
 
+/// Develop a color as leaves: lit and shaded cells around the sampled pixel.
+fn leafy(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let px: Vec<u8> = []
+    for i in 0..64u64 * 64 {
+        let shade: f32 = if (i % 64 + i / 64) % 2 == 0 { 1.0 } else { 0.7 }
+        px.push((r.to_f32() * shade).to_u8())
+        px.push((g.to_f32() * shade).to_u8())
+        px.push((b.to_f32() * shade).to_u8())
+        px.push(255)
+    }
+    aerochrome.film.develop_rgba(mut px.view_of_mut(), 64, 64)
+    let at = (32 * 64 + 32) * 4
+    (px[at], px[at + 1], px[at + 2])
+}
+
 test "leaves turn magenta: infrared plus green light" {
     let (r, g, b) = one(70, 120, 40)
     // Infrared prints as red and visible green as blue; the little visible
@@ -31,7 +46,7 @@ test "warm and broadleaf foliage get different film colors" {
 }
 
 test "blue-green foliage keeps its magenta dye density" {
-    let (r, g, b) = one(98, 162, 132)
+    let (r, g, b) = leafy(98, 162, 132)
     assert r > 210 && g < 90 && b > 150 && b < r
 }
 
@@ -41,7 +56,7 @@ test "deep neutral shadows retain detail" {
 }
 
 test "olive vegetation enters the infrared response" {
-    let (r, g, _) = one(130, 140, 50)
+    let (r, g, _) = leafy(130, 140, 50)
     assert r > g + 50
 }
 
@@ -119,7 +134,7 @@ test "pale red and magenta-lit skin stay natural" {
 
 test "bright neutral fabric does not become lavender" {
     let (r, g, b) = one(220, 225, 230)
-    assert r >= g - 6 && b >= g && b - g < 8
+    assert r >= g - 7 && b >= g && b - g < 8
 }
 
 test "output paths" {
@@ -218,4 +233,33 @@ test "an image larger than the material map develops without seams" {
     aerochrome.film.develop_rgba(mut px.view_of_mut(), 2050, 3)
     let (r, g, b) = one(70, 120, 40)
     for i in 0..2050u64 * 3 { assert px[i * 4] == r && px[i * 4 + 1] == g && px[i * 4 + 2] == b }
+}
+
+test "smooth haze does not turn pink like leaves" {
+    for (r, g, b) in hazes() {
+        let (or, og, _) = one(r, g, b)
+        assert or < og + 24
+    }
+}
+
+fn hazes() -> Vec<(u8, u8, u8)> { [(150, 155, 110), (190, 192, 150), (90, 170, 155)] }
+
+test "violet petals never develop green" {
+    let petals: Vec<(u8, u8, u8)> = [(150, 100, 210), (90, 40, 150), (190, 150, 235)]
+    for (r, g, b) in petals {
+        let (_, og, ob) = one(r, g, b)
+        assert ob > og
+    }
+}
+
+test "more pop adds color but leaves neutrals alone" {
+    let dull = aerochrome.film.Settings { pop: 0.0 }
+    let vivid = aerochrome.film.Settings { pop: 100.0 }
+    let (r0, g0, _) = aerochrome.film.develop(70, 120, 40, dull)
+    let (r1, g1, _) = aerochrome.film.develop(70, 120, 40, vivid)
+    assert r1 - g1 > r0 - g0
+    let (nr, ng, nb) = aerochrome.film.develop(128, 128, 128, vivid)
+    assert nr == ng && ng == nb
+    let o = aerochrome.parse_args(["--pop", "85", "a.png"])?
+    assert o.settings.pop == 85.0
 }

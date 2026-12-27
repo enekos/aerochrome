@@ -9,7 +9,7 @@
   function readout(key: keyof Settings) {
     const n = settings[key];
     if (key === 'threshold') return `${n}°`;
-    if (key === 'strength' || key === 'saturation') return `${n}%`;
+    if (key === 'strength' || key === 'pop' || key === 'saturation') return `${n}%`;
     return n > 0 ? `+${n}` : String(n);
   }
 </script>

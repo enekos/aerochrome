@@ -7,6 +7,7 @@ Turns green foliage pink and magenta, like Kodak Aerochrome infrared film.
 Writes PHOTO-aero.jpg next to each photo (or PHOTO-aero.png if it isn't a JPEG).
 
   --hue N         red (-100) to magenta (100), default 0
+  --pop N         color and local contrast, 0 to 100 (default 60)
   --glow N        foliage brightness, -100 to 100 (default 0)
   --strength N    blend with original, 0 to 100 (default 100)
   --threshold N   hue where foliage begins, 20 to 100 degrees (default 42)
@@ -45,7 +46,7 @@ pub fn parse_args(args: [str]) -> Options fails { BadArgs } {
         if arg == "-f" { o.force = true; continue }
         if arg == "-h" || arg == "--help" { o.help = true; return o }
         let control = arg == "--hue" || arg == "--glow" || arg == "--strength"
-            || arg == "--threshold" || arg == "--saturation" || arg == "--sky"
+            || arg == "--threshold" || arg == "--saturation" || arg == "--sky" || arg == "--pop"
         if !control && arg != "-o" && arg != "-q" { fail .UnknownFlag { flag: move arg } }
         if i >= args.len() { fail .MissingValue { flag: move arg } }
         let value = args[i].clone()
@@ -53,7 +54,7 @@ pub fn parse_args(args: [str]) -> Options fails { BadArgs } {
         if arg == "-o" { o.dir = .Some(move value); continue }
         if control {
             let n = std.num.parse_i32(value) ?? 101
-            let min: i32 = if arg == "--threshold" { 20 } else if arg == "--strength" || arg == "--saturation" { 0 } else { -100 }
+            let min: i32 = if arg == "--threshold" { 20 } else if arg == "--strength" || arg == "--saturation" || arg == "--pop" { 0 } else { -100 }
             let max: i32 = if arg == "--saturation" { 65 } else { 100 }
             if n < min || n > max { fail .BadSetting { flag: move arg } }
             if arg == "--hue" { o.settings.hue = n.to_f32() }
@@ -62,6 +63,7 @@ pub fn parse_args(args: [str]) -> Options fails { BadArgs } {
             if arg == "--threshold" { o.settings.threshold = n.to_f32() }
             if arg == "--saturation" { o.settings.saturation = n.to_f32() }
             if arg == "--sky" { o.settings.sky = n.to_f32() }
+            if arg == "--pop" { o.settings.pop = n.to_f32() }
             continue
         }
         let q = std.num.parse_u64(value) ?? 0
