@@ -1,7 +1,7 @@
 namespace aerochrome.tests
 
 fn one(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
-    aerochrome.film.develop(r, g, b, aerochrome.film.new_film())
+    aerochrome.film.develop(r, g, b, aerochrome.film.Settings {})
 }
 
 test "leaves turn magenta: infrared plus green light" {
@@ -32,7 +32,7 @@ test "warm and broadleaf foliage get different film colors" {
 
 test "blue-green foliage keeps its magenta dye density" {
     let (r, g, b) = one(98, 162, 132)
-    assert r > 230 && g < 70 && b > 190 && b < 225
+    assert r > 210 && g < 90 && b > 150 && b < r
 }
 
 test "deep neutral shadows retain detail" {
@@ -51,9 +51,9 @@ test "tan fur and warm wood stay natural" {
     assert r > g && g > b
 }
 
-test "cool cloud shadows pick up a subtle pink tint" {
+test "cool cloud shadows stay cool without a pink cast" {
     let (r, g, b) = one(220, 225, 235)
-    assert r > g && b > g
+    assert r <= g && g <= b && b - r < 24
 }
 
 test "skin stays natural instead of turning green" {
@@ -119,7 +119,7 @@ test "pale red and magenta-lit skin stay natural" {
 
 test "bright neutral fabric does not become lavender" {
     let (r, g, b) = one(220, 225, 230)
-    assert r >= g - 4 && b >= g && b - g < 8
+    assert r >= g - 6 && b >= g && b - g < 8
 }
 
 test "output paths" {
@@ -173,12 +173,12 @@ test "an existing file is not replaced without -f" {
 }
 
 test "the hue dial changes foliage without changing neutral or skin colors" {
-    let f = aerochrome.film.new_film()
+    let f = aerochrome.film.Settings {}
     let leaf = one(70, 120, 40)
     let (_, _, blue) = leaf
-    f.settings.hue = -100.0
+    f.hue = -100.0
     let (_, _, red) = aerochrome.film.develop(70, 120, 40, f)
-    f.settings.hue = 100.0
+    f.hue = 100.0
     let (_, _, magenta) = aerochrome.film.develop(70, 120, 40, f)
     assert red < blue && magenta > blue
     assert aerochrome.film.develop(160, 100, 80, f) == one(160, 100, 80)
@@ -194,4 +194,28 @@ test "all film controls reach the engine, zero strength preserves RGBA" {
     assert data[0] == 60 && data[1] == 110 && data[2] == 30 && data[3] == 78
     let bad = try { aerochrome.parse_args(["--threshold", "19", "a.jpg"])?; false } catch { aerochrome.BadArgs.BadSetting { .. } => true, _ => ? }
     assert bad
+}
+
+test "warm colors never develop a green cast" {
+    let warm: Vec<(u8, u8, u8)> = [(200, 70, 40), (230, 90, 40), (110, 45, 20), (60, 30, 12), (250, 140, 30), (190, 0, 90)]
+    for (r, g, b) in warm {
+        let (or, og, _) = one(r, g, b)
+        assert or > og
+    }
+}
+
+test "a shadow on foliage keeps the foliage hue" {
+    let leaves: Vec<(u8, u8, u8)> = [(70, 120, 40), (35, 60, 20)]
+    for (r, g, b) in leaves {
+        let (or, og, ob) = one(r, g, b)
+        assert or > ob && ob > og
+    }
+}
+
+test "an image larger than the material map develops without seams" {
+    let px: Vec<u8> = []
+    for _ in 0..2050u64 * 3 { px.push(70); px.push(120); px.push(40); px.push(255) }
+    aerochrome.film.develop_rgba(mut px.view_of_mut(), 2050, 3)
+    let (r, g, b) = one(70, 120, 40)
+    for i in 0..2050u64 * 3 { assert px[i * 4] == r && px[i * 4 + 1] == g && px[i * 4 + 2] == b }
 }

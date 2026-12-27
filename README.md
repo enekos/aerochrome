@@ -67,7 +67,7 @@ contains the engine, so no other install is needed. See
 ```sh
 aerochrome photo.jpg              # writes photo-aero.jpg
 aerochrome --hue -78 --glow 12 --sky 15 photo.jpg  # Scarlet
-aerochrome --hue 72 --glow 20 --threshold 36 --sky 30 photo.jpg  # Magenta
+aerochrome --hue 72 --glow 20 --threshold 40 --sky 30 photo.jpg  # Magenta
 aerochrome -o infrared trip/*.JPG # writes to infrared/
 aerochrome -q 90 -f photo.jpg     # choose quality and replace derived file
 ```
@@ -93,18 +93,18 @@ Aerochrome records **near infrared, visible red and visible green**, printed
 as **red, green and blue** behind a yellow Wratten 12 filter. The transform
 simulates those layers rather than merely rotating green hues:
 
-- Vegetation's infrared reflectance produces scarlet, pink and magenta
-  foliage, with hue-dependent variation and a highlight shoulder that retains
-  leaf texture. Blue-green conifers stay dark crimson.
-- Clear sky keeps a deep blue response; bright neutral fabric and teeth stay
-  neutral instead of inheriting the cloud-shadow tint.
-- A spatial skin model distinguishes faces from red clothing. Nearby skin
-  supplies context for magenta lips and olive or shaded skin; pale red and
-  magenta-lit faces are detected directly. A gentler portrait tone curve opens
-  deep-skin shadows while protecting fair highlights. Facial texture, eyes and
-  hair are not smoothed.
-- A shadow-lift curve recovers forest interiors, fog and backlit scenes,
-  followed by gentle slide-film contrast. True black stays black.
+- Infrared is extrapolated from each surface's spectral slope between blue and
+  red. Haze, water and sky fall away into deep blue; warm surfaces never record
+  less infrared than red, so sunsets, bark and shadows cannot turn green.
+- Vegetation adds the strong leaf reflectance of real infrared. Deep green
+  leaves print magenta, yellow-green leaves scarlet, autumn leaves salmon and
+  gold. An exposure shoulder keeps leaf texture instead of clipping.
+- Materials are classified by color ratio, so a surface and its shadow get the
+  same treatment. An edge-aware filter removes compression blocks and noise
+  from that classification without blurring the photo or leaving halos.
+- Skin, wood, sand and fur keep natural color. Nearby skin supplies context for
+  lips. Every material shares one tone curve, so no patch stands out. Neutral
+  grays stay neutral.
 
 A normal photograph contains no infrared measurement, so NIR is estimated
 from visible color. Green paint and green water can change like leaves, and
